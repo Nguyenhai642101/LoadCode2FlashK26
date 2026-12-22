@@ -4,6 +4,7 @@
 #include "core/SingleInstanceGuard.h"
 
 #include <QApplication>
+#include <QFont>
 #include <QIcon>
 #include <QMetaType>
 #include <QPalette>
@@ -22,6 +23,7 @@ int main(int argc, char *argv[])
     app.setApplicationVersion(QStringLiteral("1.0.0"));
     app.setOrganizationName(QStringLiteral("K26Flasher"));
     app.setStyle(QStringLiteral("Fusion"));
+    app.setFont(QFont(QStringLiteral("Segoe UI"), 9));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/app.ico")));
 
     /* Prevent running two K26Flasher windows simultaneously (avoids COM & JTAG USB conflicts) */
@@ -45,10 +47,10 @@ int main(int argc, char *argv[])
     pal.setColor(QPalette::Link, QColor(0x37, 0x94, 0xFF));
     pal.setColor(QPalette::Highlight, QColor(0x09, 0x47, 0x71));
     pal.setColor(QPalette::HighlightedText, QColor(0xFF, 0xFF, 0xFF));
-    pal.setColor(QPalette::PlaceholderText, QColor(0x85, 0x85, 0x85));
-    pal.setColor(QPalette::Disabled, QPalette::Text, QColor(0x6E, 0x6E, 0x6E));
-    pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x6E, 0x6E, 0x6E));
-    pal.setColor(QPalette::Disabled, QPalette::WindowText, QColor(0x6E, 0x6E, 0x6E));
+    pal.setColor(QPalette::PlaceholderText, QColor(0xA8, 0xA8, 0xA8));
+    pal.setColor(QPalette::Disabled, QPalette::Text, QColor(0x8C, 0x8C, 0x8C));
+    pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x8C, 0x8C, 0x8C));
+    pal.setColor(QPalette::Disabled, QPalette::WindowText, QColor(0x8C, 0x8C, 0x8C));
     app.setPalette(pal);
 
     qRegisterMetaType<FlashJobConfig>("FlashJobConfig");

@@ -30,6 +30,10 @@ public:
 
     /* Public inspection helpers for automated GUI tests */
     bool isDeviceConnected() const { return m_connected; }
+    bool isPortSelectorEnabled() const;
+    int portDropdownRefreshCount() const { return m_portRefreshCount; }
+    void openPortDropdownForTest();
+    void setJtagConnectedForTest(bool connected, JtagDriverState jtagState = JtagDriverState::ReadyWinUsb);
     bool isDriverAlertVisible() const;
     QString connectionStatusText() const;
     QString flashPackageDisplayName() const;
@@ -51,7 +55,7 @@ protected:
     bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
 
 private slots:
-    void onRefreshPorts();
+    void onPortDropdownAboutToShow();
     void onUsbDeviceChanged();
     void onToggleConnect();
     void onTestJtag();
@@ -85,6 +89,7 @@ private:
     bool m_flashing = false;
     bool m_testingJtag = false;
     bool m_connected = false;
+    int m_portRefreshCount = 0;
     FlashOperationMode m_activeOpMode = FlashOperationMode::FullFlash;
     quint16 m_testTclPort = 0;
     QString m_testFlasherElfOverride;
@@ -101,7 +106,6 @@ private:
 
     /* Compact unified COM / JTAG Connection bar */
     QComboBox *m_portCombo = nullptr;
-    QPushButton *m_refreshPortBtn = nullptr;
     QPushButton *m_connectBtn = nullptr;
     QPushButton *m_testJtagBtn = nullptr;
     QLabel *m_connStatusBadge = nullptr;

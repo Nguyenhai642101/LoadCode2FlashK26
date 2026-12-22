@@ -15,13 +15,13 @@ DriverSetupDialog::DriverSetupDialog(uint16_t preferredPid, QWidget *parent)
     setWindowTitle(QStringLiteral("Install JTAG IC Driver (Interface 0)"));
     setMinimumWidth(600);
     setStyleSheet(QStringLiteral(
-        "QDialog { background-color: #1E1E1E; color: #D4D4D4; }"
+        "QDialog { background-color: #1E1E1E; color: #D4D4D4; font-family: 'Segoe UI', sans-serif; }"
         "QLabel { background: transparent; color: #CCCCCC; }"
         "QComboBox { background: #3C3C3C; color: #CCCCCC; border: 1px solid #474747; border-radius: 3px; padding: 4px 8px; }"
         "QComboBox QAbstractItemView { background: #252526; color: #CCCCCC; selection-background-color: #094771; selection-color: #FFFFFF; border: 1px solid #454545; }"
         "QPushButton { background: #3C3C3C; color: #CCCCCC; border: 1px solid #474747; border-radius: 3px; padding: 6px 14px; font-weight: 500; }"
         "QPushButton:hover { background: #4B4B4D; color: #FFFFFF; }"
-        "QPushButton:disabled { background: #2D2D30; color: #6E6E6E; border-color: #3E3E42; }"
+        "QPushButton:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
     ));
 
     auto *root = new QVBoxLayout(this);
@@ -60,7 +60,7 @@ DriverSetupDialog::DriverSetupDialog(uint16_t preferredPid, QWidget *parent)
     auto *safetyNote = new QLabel(QStringLiteral(
         "<b>Recommended: 1-Click Safe Install</b><br/>"
         "Installs Windows inbox <b>WinUSB</b> strictly to <code>VID_0403&amp;PID_6011/6010&amp;MI_00</code> (<b>Interface 0 ONLY</b>).<br/>"
-        "<span style='color:#89D185;'>UART COM ports (Interface 1 / 2 / 3) are never modified.</span><br/><br/>"
+        "<span style='color:#9CDCFE;'>UART COM ports (Interface 1 / 2 / 3) are never modified.</span><br/><br/>"
         "<b>Manual Fallback (Zadig):</b> Only needed if your custom carrier uses a non-standard USB ID. "
         "In Zadig, select <b>Interface 0 ONLY</b>, choose <b>WinUSB</b>, and click <b>Replace Driver</b>."
     ), this);
@@ -76,7 +76,7 @@ DriverSetupDialog::DriverSetupDialog(uint16_t preferredPid, QWidget *parent)
     m_autoInstallBtn->setStyleSheet(QStringLiteral(
         "QPushButton { background: #0E639C; color: #FFFFFF; border: 1px solid #1177BB; font-weight: 600; padding: 8px 16px; border-radius: 3px; }"
         "QPushButton:hover { background: #1177BB; }"
-        "QPushButton:disabled { background: #2D2D30; color: #6E6E6E; border-color: #3E3E42; }"));
+        "QPushButton:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"));
 
     m_zadigBtn = new QPushButton(QStringLiteral("Manual (Zadig)..."), this);
     auto *recheckBtn = new QPushButton(QStringLiteral("Re-check"), this);
@@ -123,7 +123,8 @@ void DriverSetupDialog::refreshStatus()
     case JtagDriverState::ReadyWinUsb:
         m_statusBanner->setText(QStringLiteral("READY — %1").arg(m_lastProbe.summaryText));
         m_statusBanner->setStyleSheet(QStringLiteral(
-            "background: #1B3A26; color: #89D185; border: 1px solid #2EA043; border-radius: 4px; font-weight: 600;"));
+            "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
+            "border-radius: 4px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;"));
         m_detailLabel->setText(QStringLiteral(
             "JTAG IC Interface 0 already has WinUSB installed and ready. You can close this dialog and start flashing."));
         break;
@@ -143,7 +144,7 @@ void DriverSetupDialog::refreshStatus()
     case JtagDriverState::UnsupportedPlatform:
         m_statusBanner->setText(m_lastProbe.summaryText);
         m_statusBanner->setStyleSheet(QStringLiteral(
-            "background: #3A1D1D; color: #F48771; border: 1px solid #BE1100; border-radius: 4px; font-weight: 600;"));
+            "background: #3A1D1D; color: #FFADA3; border: 1px solid #BE1100; border-radius: 4px; font-weight: 600;"));
         m_detailLabel->setText(QStringLiteral(
             "Connect the K26 board USB cable and power on, or choose your FTDI chip above to pre-install the Interface 0 driver."));
         break;

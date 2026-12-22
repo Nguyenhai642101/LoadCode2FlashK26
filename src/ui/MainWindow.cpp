@@ -16,7 +16,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFontDatabase>
+#include <QFont>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
@@ -31,12 +31,16 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSerialPortInfo>
+#include <QSignalBlocker>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <functional>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -47,6 +51,38 @@
 #endif
 
 namespace {
+
+/* Custom QComboBox that auto-refreshes COM/JTAG ports when opened while disconnected */
+class PortComboBox : public QComboBox {
+public:
+    explicit PortComboBox(QWidget *parent = nullptr)
+        : QComboBox(parent)
+    {}
+
+    std::function<void()> beforeShowPopup;
+
+protected:
+    void showPopup() override
+    {
+        if (!isEnabled()) {
+            return;
+        }
+        if (beforeShowPopup) {
+            beforeShowPopup();
+        }
+        QComboBox::showPopup();
+    }
+};
+
+/* Unified VS Code signature blue callout style shared identically across
+ * Test JTAG PASS, Flash In Progress, Flash PASS, Verify-Only PASS, Erase-Only PASS */
+QString vsCodeBlueBannerStyle()
+{
+    return QStringLiteral(
+        "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
+        "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;");
+}
+
 QString formatHumanBytes(qint64 bytes)
 {
     if (bytes >= 1024LL * 1024LL) {
@@ -110,6 +146,33 @@ MainWindow::~MainWindow()
         m_workerThread->quit();
         m_workerThread->wait(5000);
     }
+}
+
+bool MainWindow::isPortSelectorEnabled() const
+{
+    return m_portCombo && m_portCombo->isEnabled();
+}
+
+void MainWindow::openPortDropdownForTest()
+{
+    if (m_portCombo) {
+        m_portCombo->showPopup();
+        m_portCombo->hidePopup();
+    }
+}
+
+void MainWindow::setJtagConnectedForTest(bool connected, JtagDriverState jtagState)
+{
+    m_lastJtagProbe.state = jtagState;
+    if (jtagState == JtagDriverState::ReadyWinUsb) {
+        m_lastJtagProbe.summaryText = QStringLiteral("FT4232H Interface 0 (WinUSB Ready)");
+        m_driverAlertBar->setVisible(false);
+    } else {
+        m_driverAlertBar->setVisible(true);
+    }
+    m_connected = connected;
+    updateConnectionBadge();
+    updateActionButtons();
 }
 
 bool MainWindow::isDriverAlertVisible() const
@@ -319,12 +382,12 @@ void MainWindow::setupUi()
     portLbl->setStyleSheet(QStringLiteral("background: transparent; font-weight: 600; color: #FFFFFF;"));
     connRow->addWidget(portLbl);
 
-    m_portCombo = new QComboBox(connCard);
-    m_portCombo->setMinimumWidth(240);
+    auto *portCombo = new PortComboBox(connCard);
+    portCombo->setMinimumWidth(270);
+    portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
+    portCombo->beforeShowPopup = [this]() { onPortDropdownAboutToShow(); };
+    m_portCombo = portCombo;
     connRow->addWidget(m_portCombo);
-
-    m_refreshPortBtn = new QPushButton(QStringLiteral("Refresh"), connCard);
-    connRow->addWidget(m_refreshPortBtn);
 
     m_connectBtn = new QPushButton(QStringLiteral("Connect"), connCard);
     m_connectBtn->setObjectName(QStringLiteral("connectBtn"));
@@ -354,7 +417,7 @@ void MainWindow::setupUi()
 
     m_driverAlertLabel = new QLabel(m_driverAlertBar);
     m_driverAlertLabel->setWordWrap(true);
-    m_driverAlertLabel->setStyleSheet(QStringLiteral("background: transparent; color: #F48771; font-weight: 600;"));
+    m_driverAlertLabel->setStyleSheet(QStringLiteral("background: transparent; color: #FFADA3; font-weight: 600;"));
     alertRow->addWidget(m_driverAlertLabel, 1);
 
     m_installDriverBtn = new QPushButton(QStringLiteral("Install JTAG Driver"), m_driverAlertBar);
@@ -396,9 +459,12 @@ void MainWindow::setupUi()
     pkgMetaRow->setSpacing(12);
 
     m_pkgStatusBadge = new QLabel(QStringLiteral("No .flash package selected"), pkgMetaBox);
-    m_pkgStatusBadge->setStyleSheet(QStringLiteral("background: transparent; color: #858585; font-weight: 600;"));
+    m_pkgStatusBadge->setTextFormat(Qt::RichText);
+    m_pkgStatusBadge->setStyleSheet(QStringLiteral(
+        "background: transparent; color: #A6A6A6; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; font-weight: 500;"));
     m_pkgMetaLabel = new QLabel(QStringLiteral("Size: —   |   Modified: —   |   MD5: —"), pkgMetaBox);
-    m_pkgMetaLabel->setStyleSheet(QStringLiteral("background: transparent; color: #9CDCFE; font-family: Consolas, monospace; font-size: 11px;"));
+    m_pkgMetaLabel->setStyleSheet(QStringLiteral(
+        "background: transparent; color: #9CDCFE; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px;"));
     m_pkgMetaLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     pkgMetaRow->addWidget(m_pkgStatusBadge);
     pkgMetaRow->addStretch();
@@ -408,7 +474,7 @@ void MainWindow::setupUi()
     auto *targetStrip = new QLabel(
         QStringLiteral("Target: K26 SOM / KV260 QSPI Flash (Offset: 0x00200000)   |   Auto-Verify: CRC32   |   Auto BP Unlock"),
         fwGroup);
-    targetStrip->setStyleSheet(QStringLiteral("background: transparent; color: #858585; font-size: 11px; padding-top: 2px;"));
+    targetStrip->setStyleSheet(QStringLiteral("background: transparent; color: #A6A6A6; font-size: 11px; padding-top: 2px;"));
     fwVBox->addWidget(targetStrip);
 
     root->addWidget(fwGroup);
@@ -421,23 +487,24 @@ void MainWindow::setupUi()
     progLayout->setSpacing(8);
 
     auto *actionRow = new QHBoxLayout();
-    m_startBtn = new QPushButton(QStringLiteral("START FLASH"), progGroup);
+    m_startBtn = new QPushButton(QStringLiteral("Start Flash"), progGroup);
     m_startBtn->setObjectName(QStringLiteral("startBtn"));
-    m_startBtn->setMinimumHeight(40);
-    m_startBtn->setMinimumWidth(180);
+    m_startBtn->setMinimumHeight(36);
+    m_startBtn->setMinimumWidth(160);
 
-    m_abortBtn = new QPushButton(QStringLiteral("ABORT"), progGroup);
+    m_abortBtn = new QPushButton(QStringLiteral("Abort"), progGroup);
     m_abortBtn->setObjectName(QStringLiteral("abortBtn"));
-    m_abortBtn->setMinimumHeight(40);
-    m_abortBtn->setMinimumWidth(110);
+    m_abortBtn->setMinimumHeight(36);
+    m_abortBtn->setMinimumWidth(96);
     m_abortBtn->setEnabled(false);
 
-    m_resultBanner = new QLabel(QStringLiteral("Ready — Connect device, select firmware package (.flash), and click START FLASH"), progGroup);
+    m_resultBanner = new QLabel(QStringLiteral("Ready — Connect device, select firmware package (.flash), and click Start Flash"), progGroup);
     m_resultBanner->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     m_resultBanner->setWordWrap(true);
     m_resultBanner->setMargin(8);
     m_resultBanner->setStyleSheet(QStringLiteral(
-        "background: #2D2D30; color: #CCCCCC; border: 1px solid #3E3E42; border-radius: 3px; font-weight: 600;"));
+        "background: #252526; color: #E0E0E0; border: 1px solid #3E3E42; border-left: 3px solid #007ACC; "
+        "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
 
     actionRow->addWidget(m_startBtn);
     actionRow->addWidget(m_abortBtn);
@@ -448,7 +515,8 @@ void MainWindow::setupUi()
     m_phaseLabel = new QLabel(QStringLiteral("Idle"), progGroup);
     m_phaseLabel->setStyleSheet(QStringLiteral("background: transparent; font-weight: 600; color: #D4D4D4;"));
     m_metricsLabel = new QLabel(QString(), progGroup);
-    m_metricsLabel->setStyleSheet(QStringLiteral("background: transparent; color: #9CDCFE;"));
+    m_metricsLabel->setStyleSheet(QStringLiteral(
+        "background: transparent; color: #9CDCFE; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px;"));
     barInfoRow->addWidget(m_phaseLabel);
     barInfoRow->addStretch();
     barInfoRow->addWidget(m_metricsLabel);
@@ -496,8 +564,10 @@ void MainWindow::setupUi()
     m_flashLog = new QPlainTextEdit(logTab);
     m_flashLog->setReadOnly(true);
     m_flashLog->setMaximumBlockCount(10000);
-    QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    QFont mono;
+    mono.setFamilies({QStringLiteral("Consolas"), QStringLiteral("Courier New")});
     mono.setPointSize(9);
+    mono.setStyleHint(QFont::Monospace);
     m_flashLog->setFont(mono);
     logLayout->addWidget(m_flashLog, 1);
 
@@ -506,7 +576,6 @@ void MainWindow::setupUi()
     root->addWidget(m_drawerTabs, 1);
 
     /* Signals */
-    connect(m_refreshPortBtn, &QPushButton::clicked, this, &MainWindow::onRefreshPorts);
     connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onToggleConnect);
     connect(m_testJtagBtn, &QPushButton::clicked, this, &MainWindow::onTestJtag);
     connect(m_installDriverBtn, &QPushButton::clicked, this, &MainWindow::onOpenDriverSetup);
@@ -535,7 +604,7 @@ void MainWindow::applyStyleSheet()
         "QMenu { background-color: #252526; color: #CCCCCC; border: 1px solid #454545; padding: 4px 0; }"
         "QMenu::item { padding: 5px 24px; color: #CCCCCC; }"
         "QMenu::item:selected { background-color: #094771; color: #FFFFFF; }"
-        "QMenu::item:disabled { color: #6E6E6E; }"
+        "QMenu::item:disabled { color: #8C8C8C; }"
         "QMenu::separator { height: 1px; background: #454545; margin: 4px 8px; }"
         "QStatusBar { background-color: #007ACC; color: #FFFFFF; border-top: 1px solid #0062A3; }"
         "QStatusBar::item { border: none; }"
@@ -549,38 +618,46 @@ void MainWindow::applyStyleSheet()
         "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 6px; color: #E0E0E0; background-color: #1E1E1E; }"
         "QLineEdit, QComboBox { background: #3C3C3C; border: 1px solid #474747; border-radius: 3px; "
         "                       padding: 4px 8px; color: #D4D4D4; selection-background-color: #264F78; selection-color: #FFFFFF; }"
+        "QComboBox:hover:enabled { border: 1px solid #007ACC; }"
         "QLineEdit:focus, QComboBox:focus { border: 1px solid #007FD4; }"
         "QLineEdit:read-only { background: #2D2D30; color: #CCCCCC; border: 1px solid #3E3E42; }"
+        "QLineEdit:disabled, QComboBox:disabled { background: #2D2D30; color: #8C8C8C; border: 1px solid #3E3E42; }"
         "QComboBox QAbstractItemView { background: #252526; color: #CCCCCC; selection-background-color: #094771; selection-color: #FFFFFF; border: 1px solid #454545; }"
         "QPushButton { background: #3C3C3C; border: 1px solid #474747; border-radius: 3px; "
         "              padding: 5px 12px; color: #CCCCCC; font-weight: 500; }"
         "QPushButton:hover { background: #4B4B4D; border-color: #5A5A5C; color: #FFFFFF; }"
         "QPushButton:pressed { background: #333336; }"
-        "QPushButton:disabled { background: #2D2D30; color: #6E6E6E; border-color: #3E3E42; }"
-        "QPushButton#connectBtn { background: #0E639C; color: #FFFFFF; border: 1px solid #1177BB; font-weight: 600; }"
+        "QPushButton:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
+        "QPushButton#connectBtn { background: #0E639C; color: #FFFFFF; border: 1px solid #1177BB; font-weight: 500; }"
         "QPushButton#connectBtn:hover { background: #1177BB; }"
-        "QPushButton#connectBtn:disabled { background: #2D2D30; color: #6E6E6E; border-color: #3E3E42; }"
-        "QPushButton#testJtagBtn { background: #2D2D30; color: #9CDCFE; border: 1px solid #007ACC; font-weight: 600; }"
+        "QPushButton#connectBtn[connected=\"true\"] { background: #3C3C3C; color: #FFFFFF; border: 1px solid #3794FF; font-weight: 500; }"
+        "QPushButton#connectBtn[connected=\"true\"]:hover { background: #5A2525; border-color: #F14C4C; color: #FFFFFF; }"
+        "QPushButton#connectBtn:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
+        "QPushButton#testJtagBtn { background: #2D2D30; color: #9CDCFE; border: 1px solid #007ACC; font-weight: 500; }"
         "QPushButton#testJtagBtn:hover { background: #183049; color: #FFFFFF; }"
-        "QPushButton#testJtagBtn:disabled { background: #2D2D30; color: #6E6E6E; border-color: #3E3E42; }"
-        "QPushButton#driverBtn { background: #C72E2E; color: #FFFFFF; border: 1px solid #F14C4C; font-weight: 600; padding: 5px 14px; }"
+        "QPushButton#testJtagBtn:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
+        "QPushButton#driverBtn { background: #C72E2E; color: #FFFFFF; border: 1px solid #F14C4C; font-weight: 500; padding: 5px 14px; }"
         "QPushButton#driverBtn:hover { background: #D93838; }"
-        "QPushButton#startBtn { background: #2EA043; color: #FFFFFF; border: 1px solid #3FB950; font-size: 13px; font-weight: 700; }"
-        "QPushButton#startBtn:hover { background: #3FB950; }"
-        "QPushButton#startBtn:disabled { background: #2D2D30; color: #6E6E6E; border-color: #3E3E42; }"
-        "QPushButton#abortBtn { background: #C72E2E; color: #FFFFFF; border: 1px solid #F14C4C; font-size: 13px; font-weight: 700; }"
-        "QPushButton#abortBtn:hover { background: #D93838; }"
-        "QPushButton#abortBtn:disabled { background: #2D2D30; color: #6E6E6E; border-color: #3E3E42; }"
+        "QPushButton#startBtn { background: #0E639C; color: #FFFFFF; border: 1px solid #1177BB; "
+        "                       font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500; }"
+        "QPushButton#startBtn:hover { background: #1177BB; }"
+        "QPushButton#startBtn:pressed { background: #0D5689; }"
+        "QPushButton#startBtn:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
+        "QPushButton#abortBtn { background: #A1260D; color: #FFFFFF; border: 1px solid #C72E2E; "
+        "                       font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500; }"
+        "QPushButton#abortBtn:hover { background: #C72E2E; }"
+        "QPushButton#abortBtn:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
         "QProgressBar { border: 1px solid #3E3E42; border-radius: 3px; text-align: center; "
         "               background: #1E1E1E; color: #FFFFFF; font-weight: 600; }"
         "QProgressBar::chunk { background-color: #007ACC; border-radius: 2px; }"
         "QTabWidget::pane { background: #1E1E1E; border: 1px solid #3E3E42; border-radius: 0px; top: -1px; }"
-        "QTabBar::tab { background: #2D2D30; color: #969696; border: 1px solid #252526; border-bottom: none; "
+        "QTabBar::tab { background: #2D2D30; color: #B4B4B4; border: 1px solid #252526; border-bottom: none; "
         "               padding: 6px 16px; margin-right: 1px; font-weight: 500; }"
         "QTabBar::tab:hover { background: #333336; color: #D4D4D4; }"
         "QTabBar::tab:selected { background: #1E1E1E; color: #FFFFFF; font-weight: 600; "
         "                        border-top: 2px solid #007ACC; border-left: 1px solid #3E3E42; border-right: 1px solid #3E3E42; }"
         "QPlainTextEdit { background-color: #181818; color: #CCCCCC; border: 1px solid #3E3E42; border-radius: 3px; "
+        "                 font-family: 'Consolas', 'Courier New', monospace; font-size: 12px; "
         "                 selection-background-color: #264F78; selection-color: #FFFFFF; }"
         "QScrollBar:vertical { background: #1E1E1E; width: 10px; margin: 0; }"
         "QScrollBar::handle:vertical { background: #424242; min-height: 24px; border-radius: 3px; }"
@@ -620,6 +697,7 @@ void MainWindow::saveSettings()
 
 void MainWindow::refreshComPortList(const QString &preferredPort)
 {
+    const QSignalBlocker blocker(m_portCombo);
     const QString prev = preferredPort.isEmpty() ? m_portCombo->currentData().toString() : preferredPort;
     m_portCombo->clear();
 
@@ -657,8 +735,12 @@ void MainWindow::refreshComPortList(const QString &preferredPort)
     }
 }
 
-void MainWindow::onRefreshPorts()
+void MainWindow::onPortDropdownAboutToShow()
 {
+    if (m_connected || m_flashing || m_testingJtag) {
+        return;
+    }
+    ++m_portRefreshCount;
     refreshComPortList();
     probeJtagAndUpdateBanner(false);
     updateActionButtons();
@@ -811,8 +893,7 @@ void MainWindow::onTestJtag()
 
     m_testingJtag = true;
     m_resultBanner->setText(QStringLiteral("Testing JTAG connection & reading XCK26 IDCODE..."));
-    m_resultBanner->setStyleSheet(QStringLiteral(
-        "background: #183049; color: #75BEFF; border: 1px solid #007ACC; border-radius: 3px; font-weight: 600;"));
+    m_resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
     m_drawerTabs->setCurrentIndex(1);
     updateActionButtons();
 
@@ -864,7 +945,7 @@ void MainWindow::onEraseFlashOnly()
         "The boot image region at <code>0x200000</code> will remain blank until new firmware is flashed."), &dlg);
     warn->setWordWrap(true);
     warn->setStyleSheet(QStringLiteral(
-        "background: #3A1D1D; color: #F48771; border: 1px solid #BE1100; border-radius: 3px; padding: 8px;"));
+        "background: #3A1D1D; color: #FFADA3; border: 1px solid #BE1100; border-radius: 3px; padding: 8px;"));
     lay->addWidget(warn);
 
     auto *form = new QFormLayout();
@@ -895,15 +976,15 @@ void MainWindow::onJtagTestFinished(bool success, const QString &idcodeHex, cons
 
     if (success) {
         m_resultBanner->setText(QStringLiteral("JTAG OK — XCK26 IDCODE %1").arg(idcodeHex));
-        m_resultBanner->setStyleSheet(QStringLiteral(
-            "background: #1B3A26; color: #89D185; border: 1px solid #2EA043; border-radius: 3px; font-weight: 700;"));
+        m_resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
         if (m_testTclPort == 0) {
             QMessageBox::information(this, QStringLiteral("Test JTAG — PASS"), detail);
         }
     } else {
         m_resultBanner->setText(QStringLiteral("JTAG TEST FAILED — %1").arg(detail.section(QLatin1Char('\n'), 0, 0)));
         m_resultBanner->setStyleSheet(QStringLiteral(
-            "background: #3A1D1D; color: #F48771; border: 1px solid #BE1100; border-radius: 3px; font-weight: 700;"));
+            "background: #3A1D1D; color: #FFFFFF; border: 1px solid #BE1100; border-left: 3px solid #F14C4C; "
+            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;"));
         if (m_testTclPort == 0) {
             QMessageBox::warning(this, QStringLiteral("Test JTAG — FAIL"), detail);
         }
@@ -929,18 +1010,30 @@ void MainWindow::updateConnectionBadge()
     const bool uartOpen = m_uartMonitor && m_uartMonitor->isConnected();
 
     m_connectBtn->setText(m_connected ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
-    m_portCombo->setEnabled(!m_connected && !m_flashing && !m_testingJtag);
-    m_refreshPortBtn->setEnabled(!m_connected && !m_flashing && !m_testingJtag);
+    m_connectBtn->setProperty("connected", m_connected);
+    m_connectBtn->style()->unpolish(m_connectBtn);
+    m_connectBtn->style()->polish(m_connectBtn);
+    const bool portSelectable = !m_connected && !m_flashing && !m_testingJtag;
+    m_portCombo->setEnabled(portSelectable);
+    if (m_connected) {
+        m_portCombo->setToolTip(QStringLiteral("COM port selection locked while connected — click Disconnect to change port"));
+    } else if (m_flashing || m_testingJtag) {
+        m_portCombo->setToolTip(QStringLiteral("COM port selection locked during active operation"));
+    } else {
+        m_portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
+    }
 
     if (m_connected && jtagReady && uartOpen) {
         m_connStatusBadge->setText(QStringLiteral("Connected (%1) — JTAG & UART Ready")
                                        .arg(m_uartMonitor->connectedPortName()));
         m_connStatusBadge->setStyleSheet(QStringLiteral(
-            "background: #1B3A26; color: #89D185; border: 1px solid #2EA043; border-radius: 3px; font-weight: 600;"));
+            "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
+            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
     } else if (m_connected && jtagReady) {
         m_connStatusBadge->setText(QStringLiteral("Connected — JTAG Ready"));
         m_connStatusBadge->setStyleSheet(QStringLiteral(
-            "background: #1B3A26; color: #89D185; border: 1px solid #2EA043; border-radius: 3px; font-weight: 600;"));
+            "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
+            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
     } else if (!jtagReady) {
         if (uartOpen) {
             m_connStatusBadge->setText(QStringLiteral("UART Connected (%1) — JTAG Driver Missing")
@@ -949,11 +1042,12 @@ void MainWindow::updateConnectionBadge()
             m_connStatusBadge->setText(QStringLiteral("JTAG Driver Missing / Not Detected"));
         }
         m_connStatusBadge->setStyleSheet(QStringLiteral(
-            "background: #3A1D1D; color: #F48771; border: 1px solid #BE1100; border-radius: 3px; font-weight: 600;"));
+            "background: #3A1D1D; color: #FFADA3; border: 1px solid #BE1100; border-radius: 3px; font-weight: 600;"));
     } else {
         m_connStatusBadge->setText(QStringLiteral("JTAG Ready — Click Connect"));
         m_connStatusBadge->setStyleSheet(QStringLiteral(
-            "background: #183049; color: #75BEFF; border: 1px solid #007ACC; border-radius: 3px; font-weight: 600;"));
+            "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
+            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
     }
 }
 
@@ -961,7 +1055,10 @@ void MainWindow::onOpenDriverSetup()
 {
     DriverSetupDialog dlg(m_config.ftdi.expectedPid(), this);
     dlg.exec();
-    refreshComPortList();
+    const QString keepPort = (m_uartMonitor && m_uartMonitor->isConnected())
+                                 ? m_uartMonitor->connectedPortName()
+                                 : QString();
+    refreshComPortList(keepPort);
     probeJtagAndUpdateBanner(false);
     updateActionButtons();
 }
@@ -1067,7 +1164,7 @@ void MainWindow::onOpenUserGuide()
             "1. Connect USB cable from PC to K26 carrier board / KV260 kit and power on (USB hot-plug auto-refreshes ports).\n"
             "2. Select the board COM port at the top and click **Connect**.\n"
             "3. First time only: if warned that the JTAG IC driver is missing, click **Install JTAG Driver** for 1-click Interface 0 setup.\n"
-            "4. Select the `.flash` firmware package (check **Modified** date & **MD5**), then click **START FLASH** (flashes to QSPI offset `0x200000`).\n"
+            "4. Select the `.flash` firmware package (check **Modified** date & **MD5**), then click **Start Flash** (flashes to QSPI offset `0x200000`).\n"
             "5. Optional diagnostics in **Tools**: **Test JTAG**, **Verify Flash Only**, **Erase QSPI Flash...**, and **Open Flash Logs Folder...**.\n"));
     }
 
@@ -1111,12 +1208,16 @@ void MainWindow::onBrowseFlashPackage()
 void MainWindow::updatePackageDisplay()
 {
     if (m_flashPkg.valid) {
-        QString status = QStringLiteral("Valid .flash Package");
+        QString labelText = QStringLiteral("Valid .flash Package");
         if (!m_flashPkg.manifestVersion.isEmpty()) {
-            status += QStringLiteral(" (v%1)").arg(m_flashPkg.manifestVersion);
+            labelText += QStringLiteral(" (v%1)").arg(m_flashPkg.manifestVersion.toHtmlEscaped());
         }
-        m_pkgStatusBadge->setText(status);
-        m_pkgStatusBadge->setStyleSheet(QStringLiteral("background: transparent; color: #89D185; font-weight: 600;"));
+        const QString statusHtml = QStringLiteral(
+            "<span style='color:#3794FF;'>&#10004;</span> "
+            "<span style='color:#FFFFFF;'>%1</span>").arg(labelText);
+        m_pkgStatusBadge->setText(statusHtml);
+        m_pkgStatusBadge->setStyleSheet(QStringLiteral(
+            "background: transparent; color: #FFFFFF; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; font-weight: 500;"));
 
         const QString modStr = m_flashPkg.lastModified.isValid()
             ? m_flashPkg.lastModified.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
@@ -1127,7 +1228,8 @@ void MainWindow::updatePackageDisplay()
                                          m_flashPkg.md5Hex));
     } else {
         m_pkgStatusBadge->setText(QStringLiteral("No valid .flash package selected"));
-        m_pkgStatusBadge->setStyleSheet(QStringLiteral("background: transparent; color: #858585; font-weight: 600;"));
+        m_pkgStatusBadge->setStyleSheet(QStringLiteral(
+            "background: transparent; color: #A6A6A6; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; font-weight: 500;"));
         m_pkgMetaLabel->setText(QStringLiteral("Size: —   |   Modified: —   |   MD5: —"));
     }
 }
@@ -1146,7 +1248,13 @@ void MainWindow::updateActionButtons()
     m_connectBtn->setEnabled(!busy);
     m_testJtagBtn->setEnabled(!busy && cfgOk);
     m_portCombo->setEnabled(!m_connected && !busy);
-    m_refreshPortBtn->setEnabled(!m_connected && !busy);
+    if (m_connected) {
+        m_portCombo->setToolTip(QStringLiteral("COM port selection locked while connected — click Disconnect to change port"));
+    } else if (busy) {
+        m_portCombo->setToolTip(QStringLiteral("COM port selection locked during active operation"));
+    } else {
+        m_portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
+    }
     m_installDriverBtn->setEnabled(!busy);
 
     if (m_testJtagAct)   m_testJtagAct->setEnabled(!busy && cfgOk);
@@ -1184,6 +1292,10 @@ void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLeng
             }
         }
     }
+    if (!m_connected && m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb) {
+        m_connected = true;
+        updateConnectionBadge();
+    }
 
     saveSettings();
     m_flashing = true;
@@ -1202,8 +1314,7 @@ void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLeng
         opBanner = QStringLiteral("FLASHING IN PROGRESS (OFFSET 0x200000) — Do not unplug USB or power off board");
     }
     m_resultBanner->setText(opBanner);
-    m_resultBanner->setStyleSheet(QStringLiteral(
-        "background: #183049; color: #75BEFF; border: 1px solid #007ACC; border-radius: 3px; font-weight: 700;"));
+    m_resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
     m_drawerTabs->setCurrentIndex(1);
     updateActionButtons();
 
@@ -1291,8 +1402,7 @@ void MainWindow::onFlashFinished(bool success, const QString &summary)
 
     if (success) {
         m_resultBanner->setText(QStringLiteral("PASS — %1").arg(summary));
-        m_resultBanner->setStyleSheet(QStringLiteral(
-            "background: #1B3A26; color: #89D185; border: 1px solid #2EA043; border-radius: 3px; font-weight: 700;"));
+        m_resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
         appendLog(summary, false);
 
         if (m_activeOpMode == FlashOperationMode::FullFlash) {
@@ -1306,7 +1416,8 @@ void MainWindow::onFlashFinished(bool success, const QString &summary)
         }
         m_resultBanner->setText(bannerText);
         m_resultBanner->setStyleSheet(QStringLiteral(
-            "background: #3A1D1D; color: #F48771; border: 1px solid #F14C4C; border-radius: 3px; font-weight: 600;"));
+            "background: #3A1D1D; color: #FFFFFF; border: 1px solid #BE1100; border-left: 3px solid #F14C4C; "
+            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;"));
         appendLog(QStringLiteral("FAILED: %1").arg(summary), true);
     }
 }
@@ -1328,12 +1439,18 @@ void MainWindow::onCopyFlashLog()
 
 void MainWindow::onSaveFlashLog()
 {
-    const QString path = QFileDialog::getSaveFileName(
+    QString path = QFileDialog::getSaveFileName(
         this, QStringLiteral("Save Flash Log"),
-        QStringLiteral("k26_flash_%1.log").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))),
-        QStringLiteral("Log Files (*.log *.txt);;All Files (*)"));
+        QStringLiteral("k26_flash_%1.txt").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))),
+        QStringLiteral("Text Files (*.txt)"));
     if (path.isEmpty()) {
         return;
+    }
+    if (path.endsWith(QLatin1String(".log"), Qt::CaseInsensitive)) {
+        path.chop(4);
+    }
+    if (!path.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".txt");
     }
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {

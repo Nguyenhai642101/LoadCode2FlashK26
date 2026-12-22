@@ -16,8 +16,8 @@ This guide explains how to flash `.flash` firmware packages into an **AMD Kria K
 
 1. Plug the USB cable from your PC into the KV260 / K26 carrier board and turn on power.
    - The app automatically detects USB plug/unplug events (`WM_DEVICECHANGE`) and refreshes the COM port list and JTAG driver status automatically.
-2. In the top **Port (COM / JTAG)** bar, select the board's COM port (auto-selected when detected) and click **Connect**.
-   - This automatically opens the **UART Console** (115200 8N1, zero setup required) and checks the board's JTAG IC automatically.
+2. In the top **Port (COM / JTAG)** bar, click the port dropdown list (it refreshes available COM ports and JTAG status automatically when opened), select the board's COM port, and click **Connect**.
+   - This automatically opens the **UART Console** (115200 8N1, zero setup required), verifies the board's JTAG IC, and locks the COM port selector so it cannot be changed accidentally while connected (click **Disconnect** to unlock and choose another port).
    - Only one instance of `K26Flasher` runs at a time to prevent COM/JTAG USB port conflicts.
 
 ## Step 2: Install JTAG IC Driver (First Time Only — 1-Click Safe Interface 0)
@@ -40,7 +40,7 @@ If the app displays a red alert **"JTAG driver missing / JTAG port not detected"
 
 ## Step 4: Flash & Watch Boot Output (Offset `0x200000`)
 
-1. Click **START FLASH** (do not unplug USB or turn off power while flashing).
+1. Click **Start Flash** (do not unplug USB or turn off power while flashing).
    - Programs QSPI Flash starting at offset **`0x00200000`**.
    - Automatically prevents Windows sleep during flashing, unlocks QSPI Block Protection before erasing/writing, and retries chunks automatically if JTAG noise occurs.
 2. Watch the progress bar and 8-step checklist until the green **PASS** banner appears.

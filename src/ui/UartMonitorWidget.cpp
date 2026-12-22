@@ -3,7 +3,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QFileDialog>
-#include <QFontDatabase>
+#include <QFont>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -28,7 +28,7 @@ UartMonitorWidget::UartMonitorWidget(QWidget *parent)
     bar->setSpacing(8);
 
     m_statusLabel = new QLabel(QStringLiteral("UART Console: Not Connected (use the Connect button above)"), this);
-    m_statusLabel->setStyleSheet(QStringLiteral("background: transparent; color: #858585; font-weight: 500;"));
+    m_statusLabel->setStyleSheet(QStringLiteral("background: transparent; color: #A6A6A6; font-weight: 500;"));
     bar->addWidget(m_statusLabel);
 
     bar->addStretch();
@@ -42,16 +42,22 @@ UartMonitorWidget::UartMonitorWidget(QWidget *parent)
     m_console = new QPlainTextEdit(this);
     m_console->setReadOnly(true);
     m_console->setMaximumBlockCount(10000);
-    QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    QFont mono;
+    mono.setFamilies({QStringLiteral("Consolas"), QStringLiteral("Courier New")});
     mono.setPointSize(9);
+    mono.setStyleHint(QFont::Monospace);
     m_console->setFont(mono);
     m_console->setStyleSheet(QStringLiteral(
         "QPlainTextEdit { background-color: #181818; color: #CCCCCC; border: 1px solid #3E3E42; border-radius: 3px; "
+        "font-family: 'Consolas', 'Courier New', monospace; font-size: 12px; "
         "selection-background-color: #264F78; selection-color: #FFFFFF; }"));
     root->addWidget(m_console, 1);
 
     auto *txRow = new QHBoxLayout();
     m_txEdit = new QLineEdit(this);
+    m_txEdit->setFont(mono);
+    m_txEdit->setStyleSheet(QStringLiteral(
+        "QLineEdit { font-family: 'Consolas', 'Courier New', monospace; font-size: 12px; }"));
     m_txEdit->setPlaceholderText(QStringLiteral("Type command and press Enter to send to board UART console..."));
     m_sendBtn = new QPushButton(QStringLiteral("Send"), this);
     txRow->addWidget(m_txEdit, 1);
@@ -202,12 +208,18 @@ void UartMonitorWidget::onSendLine()
 
 void UartMonitorWidget::onSaveLog()
 {
-    const QString path = QFileDialog::getSaveFileName(
+    QString path = QFileDialog::getSaveFileName(
         this, QStringLiteral("Save UART Console Log"),
-        QStringLiteral("k26_uart_%1.log").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))),
-        QStringLiteral("Log Files (*.log *.txt);;All Files (*)"));
+        QStringLiteral("k26_uart_%1.txt").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))),
+        QStringLiteral("Text Files (*.txt)"));
     if (path.isEmpty()) {
         return;
+    }
+    if (path.endsWith(QLatin1String(".log"), Qt::CaseInsensitive)) {
+        path.chop(4);
+    }
+    if (!path.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".txt");
     }
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
@@ -224,10 +236,10 @@ void UartMonitorWidget::updateUiState(bool connected)
     if (connected) {
         m_statusLabel->setText(QStringLiteral("UART Console: Connected (%1 @ %2 8N1)")
                                    .arg(m_serial->portName()).arg(m_serial->baudRate()));
-        m_statusLabel->setStyleSheet(QStringLiteral("background: transparent; color: #89D185; font-weight: 600;"));
+        m_statusLabel->setStyleSheet(QStringLiteral("background: transparent; color: #9CDCFE; font-weight: 500;"));
     } else {
         m_statusLabel->setText(QStringLiteral("UART Console: Not Connected (select port & click Connect above)"));
-        m_statusLabel->setStyleSheet(QStringLiteral("background: transparent; color: #858585; font-weight: 500;"));
+        m_statusLabel->setStyleSheet(QStringLiteral("background: transparent; color: #A6A6A6; font-weight: 500;"));
     }
 }
 

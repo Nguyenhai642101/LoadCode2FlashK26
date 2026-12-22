@@ -3,9 +3,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontInfo>
 #include <QHash>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPalette>
+#include <QPlainTextEdit>
 #include <QProcess>
+#include <QPushButton>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -56,6 +61,10 @@ void applyVsCodeDarkPalette()
     pal.setColor(QPalette::ButtonText, QColor(0xCC, 0xCC, 0xCC));
     pal.setColor(QPalette::Highlight, QColor(0x09, 0x47, 0x71));
     pal.setColor(QPalette::HighlightedText, QColor(0xFF, 0xFF, 0xFF));
+    pal.setColor(QPalette::PlaceholderText, QColor(0xA8, 0xA8, 0xA8));
+    pal.setColor(QPalette::Disabled, QPalette::Text, QColor(0x8C, 0x8C, 0x8C));
+    pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x8C, 0x8C, 0x8C));
+    pal.setColor(QPalette::Disabled, QPalette::WindowText, QColor(0x8C, 0x8C, 0x8C));
     qApp->setPalette(pal);
 }
 
@@ -452,11 +461,13 @@ private slots:
         QVERIFY(win.resultBannerText().contains(QLatin1String("0x14724093")));
         snap(QStringLiteral("e2e_03_test_jtag_pass.png"));
 
-        /* STEP 4: Full 8-step Flash at Offset 0x200000 — capture LIVE mid-flash progress + CRC retry! */
+        /* STEP 4: Full 8-step Flash at Offset 0x200000 — capture LIVE mid-flash progress + animated dots! */
         win.startOperationForTest(FlashOperationMode::FullFlash);
         QTRY_VERIFY_WITH_TIMEOUT(sim.isPausedAtMidFlash(), 8000);
-        QTest::qWait(180);
+        QTest::qWait(80);
         snap(QStringLiteral("e2e_04_flashing_in_progress.png"));
+        QTest::qWait(220);
+        snap(QStringLiteral("e2e_04b_flashing_dots_anim.png"));
 
         /* Resume chunk 2 -> complete Steps 6, 7 (Verify CRC32), 8 (Restore QSPI32) -> PASS! */
         sim.resumePausedChunk();
@@ -518,6 +529,178 @@ private slots:
         }
 
         win.hide();
+    }
+
+    void testVsCodeFontConsistency()
+    {
+        MainWindow win;
+        win.ensurePolished();
+        QApplication::processEvents();
+
+        /* Workbench UI uses VS Code Windows default 'Segoe UI' */
+        QVERIFY(win.styleSheet().contains(QLatin1String("font-family: 'Segoe UI', sans-serif")));
+        /* Terminal / Log QPlainTextEdit explicitly overrides to VS Code Windows default Consolas */
+        QVERIFY(win.styleSheet().contains(QLatin1String("font-family: 'Consolas', 'Courier New', monospace")));
+
+        /* Verify BOTH Flash Log and UART Console resolve to monospace Consolas even after QSS cascade */
+        const auto textEdits = win.findChildren<QPlainTextEdit *>();
+        QVERIFY(textEdits.size() >= 2);
+        const bool isRealWindows = (QGuiApplication::platformName().compare(QLatin1String("windows"), Qt::CaseInsensitive) == 0);
+        for (QPlainTextEdit *edit : textEdits) {
+            edit->ensurePolished();
+            const QFont appliedFont = edit->font();
+            const QStringList fams = appliedFont.families();
+            const QString joined = fams.isEmpty() ? appliedFont.family() : fams.join(QLatin1String(", "));
+            QVERIFY2(joined.contains(QLatin1String("Consolas"), Qt::CaseInsensitive),
+                     qPrintable(QStringLiteral("Expected Consolas in QPlainTextEdit font families, got '%1'").arg(joined)));
+            QVERIFY2(!joined.contains(QLatin1String("Segoe UI"), Qt::CaseInsensitive),
+                     qPrintable(QStringLiteral("QPlainTextEdit font was overridden by Segoe UI: '%1'").arg(joined)));
+            if (isRealWindows) {
+                const QFontInfo fi(appliedFont);
+                QVERIFY2(fi.fixedPitch() && fi.family().contains(QLatin1String("Consolas"), Qt::CaseInsensitive),
+                         qPrintable(QStringLiteral("Expected resolved Windows font Consolas (fixedPitch=1), got '%1' (fixedPitch=%2)")
+                                        .arg(fi.family()).arg(fi.fixedPitch())));
+            }
+        }
+
+        /* Verify UART Console widget & TX command line use Consolas */
+        auto *uart = win.findChild<UartMonitorWidget *>();
+        QVERIFY(uart != nullptr);
+        auto *txEdit = uart->findChild<QLineEdit *>();
+        QVERIFY(txEdit != nullptr);
+        txEdit->ensurePolished();
+        QVERIFY(txEdit->styleSheet().contains(QLatin1String("Consolas")));
+
+        /* Verify Start Flash / Abort buttons use VS Code Title Case & primary blue (#0E639C) */
+        auto *startBtn = win.findChild<QPushButton *>(QStringLiteral("startBtn"));
+        auto *abortBtn = win.findChild<QPushButton *>(QStringLiteral("abortBtn"));
+        QVERIFY(startBtn != nullptr);
+        QVERIFY(abortBtn != nullptr);
+        QCOMPARE(startBtn->text(), QStringLiteral("Start Flash"));
+        QCOMPARE(abortBtn->text(), QStringLiteral("Abort"));
+        QVERIFY(win.styleSheet().contains(QLatin1String("QPushButton#startBtn { background: #0E639C;")));
+
+        /* Verify StepChecklistWidget uses high-contrast VS Code Dark+ colors:
+         * - Done: #3794FF checkmark + #9CDCFE ice-blue text (10.3:1 AAA)
+         * - Running: #E2C08D warm amber + animated dots (.  -> ..  -> ...)
+         * - Failed: #F48771 errorForeground detail (AA)
+         * - Skipped: #8E9299 readable muted gray (AA, no dim #6E7681) */
+        StepChecklistWidget checklist;
+        checklist.updateStep(0, StepStatus::Running, QStringLiteral("Working..."));
+        checklist.updateStep(1, StepStatus::Done, QStringLiteral("Connected"));
+        checklist.updateStep(2, StepStatus::Failed, QStringLiteral("Checksum error"));
+        checklist.updateStep(3, StepStatus::Skipped, QStringLiteral("Skipped (Verify-Only mode)"));
+        bool foundBlueCheckIcon = false;
+        bool foundIceBlueDoneText = false;
+        bool foundAmberRunning = false;
+        bool foundReadableFailedDetail = false;
+        bool foundReadableSkipped = false;
+        QLabel *runningTimeLbl = nullptr;
+        for (QLabel *lbl : checklist.findChildren<QLabel *>()) {
+            QVERIFY2(!lbl->styleSheet().contains(QLatin1String("#89D185"), Qt::CaseInsensitive),
+                     qPrintable(lbl->styleSheet()));
+            QVERIFY2(!lbl->styleSheet().contains(QLatin1String("#4EC9B0"), Qt::CaseInsensitive),
+                     qPrintable(lbl->styleSheet()));
+            QVERIFY2(!lbl->styleSheet().contains(QLatin1String("#0098FF"), Qt::CaseInsensitive),
+                     qPrintable(lbl->styleSheet()));
+            QVERIFY2(!lbl->styleSheet().contains(QLatin1String("#6E7681"), Qt::CaseInsensitive),
+                     qPrintable(lbl->styleSheet()));
+            if (lbl->styleSheet().contains(QLatin1String("#3794FF"), Qt::CaseInsensitive)) {
+                foundBlueCheckIcon = true;
+            }
+            if (lbl->styleSheet().contains(QLatin1String("#9CDCFE"), Qt::CaseInsensitive) &&
+                lbl->text() == QLatin1String("Connected")) {
+                foundIceBlueDoneText = true;
+            }
+            if (lbl->styleSheet().contains(QLatin1String("#E2C08D"), Qt::CaseInsensitive)) {
+                foundAmberRunning = true;
+                if (lbl->text() == QLatin1String(".  ")) {
+                    runningTimeLbl = lbl;
+                }
+            }
+            if (lbl->styleSheet().contains(QLatin1String("#F48771"), Qt::CaseInsensitive) &&
+                lbl->text() == QLatin1String("Checksum error")) {
+                foundReadableFailedDetail = true;
+            }
+            if (lbl->styleSheet().contains(QLatin1String("#8E9299"), Qt::CaseInsensitive) &&
+                lbl->text().contains(QLatin1String("Skipped"))) {
+                foundReadableSkipped = true;
+            }
+        }
+        QVERIFY(foundBlueCheckIcon);
+        QVERIFY(foundIceBlueDoneText);
+        QVERIFY(foundAmberRunning);
+        QVERIFY(foundReadableFailedDetail);
+        QVERIFY(foundReadableSkipped);
+        QVERIFY(runningTimeLbl != nullptr);
+
+        /* Verify running dots advance automatically via QTimer */
+        const QString initialDots = runningTimeLbl->text();
+        QTRY_VERIFY_WITH_TIMEOUT(runningTimeLbl->text() != initialDots, 1500);
+        QVERIFY(runningTimeLbl->text() == QLatin1String(".. ") || runningTimeLbl->text() == QLatin1String("..."));
+
+        /* Completing the step stops animation and shows elapsed seconds */
+        checklist.updateStep(0, StepStatus::Done, QStringLiteral("Finished"));
+        QVERIFY(runningTimeLbl->text().endsWith(QLatin1String(" s")));
+
+        /* Verify DriverSetupDialog explicitly applies Segoe UI */
+        DriverSetupDialog dlg(0x6011);
+        QVERIFY(dlg.styleSheet().contains(QLatin1String("font-family: 'Segoe UI', sans-serif")));
+    }
+
+    void testPortDropdownAutoRefreshAndJtagConnectLock()
+    {
+        applyVsCodeDarkPalette();
+        MainWindow win;
+
+        /* 1. Manual Refresh button must NOT exist in the connection bar */
+        for (QPushButton *btn : win.findChildren<QPushButton *>()) {
+            QVERIFY2(btn->text().compare(QLatin1String("Refresh"), Qt::CaseInsensitive) != 0,
+                     "Manual Refresh button should be removed in favor of dropdown auto-refresh");
+        }
+
+        auto *connectBtn = win.findChild<QPushButton *>(QStringLiteral("connectBtn"));
+        QVERIFY(connectBtn != nullptr);
+
+        /* 2. Before connecting: COM/JTAG dropdown is enabled and auto-refreshes each time it is opened */
+        QVERIFY(!win.isDeviceConnected());
+        QVERIFY(win.isPortSelectorEnabled());
+        QCOMPARE(win.portDropdownRefreshCount(), 0);
+
+        win.openPortDropdownForTest();
+        QCOMPARE(win.portDropdownRefreshCount(), 1);
+        win.openPortDropdownForTest();
+        QCOMPARE(win.portDropdownRefreshCount(), 2);
+
+        /* 3. Once JTAG is connected: COM selector MUST be locked (disabled) and must NOT refresh/open */
+        win.setJtagConnectedForTest(true, JtagDriverState::ReadyWinUsb);
+        QVERIFY(win.isDeviceConnected());
+        QVERIFY(!win.isPortSelectorEnabled());
+        QVERIFY(!win.isDriverAlertVisible());
+        QCOMPARE(connectBtn->text(), QStringLiteral("Disconnect"));
+        QCOMPARE(connectBtn->property("connected").toBool(), true);
+        QVERIFY(win.connectionStatusText().contains(QLatin1String("Connected")));
+
+        const QString connShot = qEnvironmentVariable("K26_CONNECTED_SHOT_OUT");
+        if (!connShot.isEmpty()) {
+            win.show();
+            QTest::qWait(200);
+            win.grab().save(connShot);
+            win.hide();
+        }
+
+        win.openPortDropdownForTest();
+        QCOMPARE(win.portDropdownRefreshCount(), 2); /* Must NOT refresh while connected & locked */
+
+        /* 4. Clicking Disconnect unlocks COM selector and restores dropdown auto-refresh */
+        connectBtn->click();
+        QVERIFY(!win.isDeviceConnected());
+        QVERIFY(win.isPortSelectorEnabled());
+        QCOMPARE(connectBtn->text(), QStringLiteral("Connect"));
+        QCOMPARE(connectBtn->property("connected").toBool(), false);
+
+        win.openPortDropdownForTest();
+        QCOMPARE(win.portDropdownRefreshCount(), 3);
     }
 };
 

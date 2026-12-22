@@ -6,6 +6,7 @@
 #include <array>
 
 class QLabel;
+class QTimer;
 
 class StepChecklistWidget : public QWidget {
     Q_OBJECT
@@ -16,6 +17,9 @@ public:
     void updateStep(int stepIndex, StepStatus status, const QString &detail);
 
 private:
+    void advanceRunningAnimation();
+    void syncAnimationTimer();
+
     struct RowWidgets {
         QLabel *iconLabel = nullptr;
         QLabel *titleLabel = nullptr;
@@ -25,4 +29,6 @@ private:
         bool running = false;
     };
     std::array<RowWidgets, kFlashStepCount> m_rows;
+    QTimer *m_animTimer = nullptr;
+    int m_animFrame = 0;
 };
