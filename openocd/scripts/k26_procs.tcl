@@ -8,6 +8,7 @@ set K26_CRF_RST_FPD_APU       0xFD1A0104
 set K26_APU_RVBARADDR0_L      0xFD5C0040
 set K26_APU_RVBARADDR0_H      0xFD5C0044
 set K26_PMU_GEN_STORAGE5      0xFFD80044
+set K26_CSU_MULTI_BOOT        0xFFCA0010
 set K26_CSU_IDCODE            0xFFCA0040
 set K26_OCM_BASE              0xFFFC0000
 
@@ -66,15 +67,22 @@ proc k26_probe_jtag {} {
     }
 }
 
-# Reset ONLY Cortex-A53 #0 (leaving PLLs, DDR4, MIO, GQSPI untouched) into clean EL3
-# with MMU & caches OFF, parked on AArch64 'b .' (0x14000000) at OCM 0xFFFC0000, then halt.
+# Reset ONLY Cortex-A53 #0 + APU L2 cache (leaving PLLs, DDR4, MIO, GQSPI untouched) into clean EL3
+# with MMU & caches OFF and hardware-invalidated L1/L2 tags, parked on 'b .' (0x14000000) at OCM 0xFFFC0000, then halt.
 proc k26_park_and_halt_a53_0 {pulse_reset} {
     global K26_CRF_RST_FPD_APU K26_APU_RVBARADDR0_L K26_APU_RVBARADDR0_H K26_OCM_BASE
 
     if {$pulse_reset} {
-        # Assert ACPU0_RESET (bit 0) only -> resets A53 #0 core cleanly without resetting DDR/QSPI
+        # Let FSBL finish UART flush / WFE entry, then halt A53 #0 cleanly before asserting APU reset
+        sleep 30
+        catch {
+            targets uscale.a53.0
+            halt 1000
+        }
+        # Assert ACPU0_PWRON_RESET (bit 10) | APU_L2_RESET (bit 8) | ACPU0_RESET (bit 0)
+        # Hardware-resets Core 0 & L1/L2 cache tags cleanly without touching DDR4/PLLs/MIO/GQSPI
         set rst [_k26_raw_read32 $K26_CRF_RST_FPD_APU]
-        _k26_raw_write32 $K26_CRF_RST_FPD_APU [expr {$rst | 0x00000001}]
+        _k26_raw_write32 $K26_CRF_RST_FPD_APU [expr {$rst | 0x00000501}]
         sleep 20
     }
 
@@ -98,10 +106,13 @@ proc k26_park_and_halt_a53_0 {pulse_reset} {
 # Step 2: Force JTAG Boot Mode (0x0100) via CRL_APB.BOOT_MODE_USER and soft reset
 # Works on both factory-blank and previously programmed QSPI32-strapped K26 SOMs.
 proc k26_force_jtag_boot {} {
-    global K26_CRL_BOOT_MODE_USER K26_CRL_RESET_CTRL
+    global K26_CRL_BOOT_MODE_USER K26_CRL_RESET_CTRL K26_CSU_MULTI_BOOT
 
     if {[catch {
         k26_unlock_dap
+
+        # Clear sticky CSU_MULTI_BOOT (0xFFCA0010) before soft reset
+        catch { _k26_raw_write32 $K26_CSU_MULTI_BOOT 0x00000000 }
 
         # Write BOOT_MODE_USER = 0x0100 (use_alt=1 [bit 8], alt_boot_mode=0 [bits 15:12] = JTAG)
         _k26_raw_write32 $K26_CRL_BOOT_MODE_USER 0x00000100
@@ -179,9 +190,12 @@ proc k26_load_chunk {bin_path dst_addr} {
 
 # Step 8: Restore QSPI32 Boot Mode (0x2100) and soft reset so board boots newly flashed BOOT.bin
 proc k26_restore_qspi_boot {} {
-    global K26_CRL_BOOT_MODE_USER K26_CRL_RESET_CTRL
+    global K26_CRL_BOOT_MODE_USER K26_CRL_RESET_CTRL K26_CSU_MULTI_BOOT
 
     if {[catch {
+        # Clear sticky CSU_MULTI_BOOT (0xFFCA0010) so BootROM starts cleanly from offset 0
+        # (matching cold POR: runs KV260 Image Selector -> 0x200000, or scans blank flash -> 0x200000)
+        catch { _k26_raw_write32 $K26_CSU_MULTI_BOOT 0x00000000 }
         # BOOT_MODE_USER = 0x2100 (use_alt=1 [bit 8], alt_boot_mode=2 [bits 15:12] = QSPI32)
         _k26_raw_write32 $K26_CRL_BOOT_MODE_USER 0x00002100
         set rctrl [_k26_raw_read32 $K26_CRL_RESET_CTRL]

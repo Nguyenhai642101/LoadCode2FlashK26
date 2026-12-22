@@ -51,7 +51,7 @@ Standalone Windows 10/11 (x64) desktop programmer (**C++17 + Qt 6 Widgets**, VS 
 | `tests/` | 6 automated Qt Test / CTest suites (43 test cases) |
 | `scripts/` | Build, toolchain bootstrap, packaging, and R&D `.flash` pack/unpack scripts |
 | `installer/` | Inno Setup installer definition (`K26Flasher.iss`) |
-| `docs/` | Operator quick-start guide (`USER_GUIDE.md`, bundled into installer) |
+| `docs/` | Operator quick-start guide (`USER_GUIDE.md`, bundled into installer) & R&D Qt6/`.flash` guide (`DEV_QT6_AND_PACKAGING_GUIDE.md`, excluded from installer) |
 
 ### Do NOT Push (Already Excluded by `.gitignore`)
 - `.tools/` (~2.55 GB portable Qt, MinGW, CMake, Ninja, AArch64 GCC, OpenOCD, libwdi, Zadig, Inno Setup, Python)
@@ -86,6 +86,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package_installer.ps1
 ---
 
 ## R&D `.flash` Packaging Workflow (Internal Use Only)
+
+See the detailed Vietnamese step-by-step guide in [`docs/DEV_QT6_AND_PACKAGING_GUIDE.md`](docs/DEV_QT6_AND_PACKAGING_GUIDE.md) for Qt 6 Creator project setup and `.flash` packaging/verification.
 
 ```powershell
 # Pack a folder containing BOOT.bin + fsbl.elf into an encrypted .flash package:

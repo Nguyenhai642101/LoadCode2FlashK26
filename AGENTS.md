@@ -16,7 +16,7 @@ This document is the authoritative entry point for any AI coding agent (Antigrav
 5. **Secrecy of Encryption Internals & Default Key:**
    - **NEVER** store the default `.flash` password in plaintext anywhere in `src/` (it is compile-time obfuscated in `src/core/FlashPackage.cpp` using a volatile loop and wiped via `SecureZeroMemory`).
    - **NEVER** expose encryption algorithms (`AES-256-GCM`, `PBKDF2`), key/password wording, or temporary directory paths in `src/ui/*`, `Help -> About`, status bar, Flash Logs, or `docs/USER_GUIDE.md`.
-   - **NEVER** bundle `scripts/pack_flash.ps1`, `scripts/pack_flash.bat`, or `scripts/unpack_flash.ps1` into `staging/` or `dist/K26Flasher-Setup-1.0.0.exe`.
+   - **NEVER** bundle `scripts/pack_flash.ps1`, `scripts/pack_flash.bat`, `scripts/unpack_flash.ps1`, or `docs/DEV_QT6_AND_PACKAGING_GUIDE.md` into `staging/` or `dist/K26Flasher-Setup-1.0.0.exe`.
 6. **Target QSPI Offset `0x00200000`:** `FlashController::kDefaultFlashOffset = 0x00200000U` (2 MB, 64 KB sector aligned). Preserves `0x000000..0x1FFFFF` (KV260 Image Selector) so testing works directly on KV260 starter kits.
 7. **Driver Safety (`--iid 0`):** 1-click driver setup (`wdi-simple.exe`) MUST stay strictly locked to `--type 0 --vid 0x0403 --pid <0x6011|0x6010> --iid 0` so FTDI UART COM ports (Interface 1/2/3) are never touched. Keep Zadig as manual fallback.
 8. **UI Theme & Language:** English UI styled in authentic **VS Code Dark+** (`#1E1E1E` base, `#252526` cards, `#323233` menu bar, `#007ACC` accents/status bar). Keep Step 1 titled `"Connect JTAG"` and Step 3 titled `"Load & Run FSBL"` (avoid OpenOCD / PSU Init jargon in operator checklist).
@@ -76,7 +76,9 @@ LoadCode2CPU/
 │   ├── pack_flash.ps1 / .bat        # [R&D ONLY] Packs BOOT.bin + fsbl.elf + manifest.json -> .flash
 │   └── unpack_flash.ps1             # [R&D ONLY] Decrypts & extracts .flash (requires password)
 ├── installer/K26Flasher.iss         # Inno Setup 7 script (LZMA2/ultra64, x64, per-user or admin)
-└── docs/USER_GUIDE.md               # Operator guide bundled into the installer (no crypto jargon!)
+└── docs/
+    ├── USER_GUIDE.md                # Operator guide bundled into the installer (no crypto jargon!)
+    └── DEV_QT6_AND_PACKAGING_GUIDE.md # [R&D ONLY] Qt6 project setup & .flash packaging guide (excluded from installer)
 ```
 
 ---
@@ -92,9 +94,9 @@ LoadCode2CPU/
    - Clean+invalidate D-cache BOTH before AND after clearing `SCTLR_ELx.{M,C,I}`, followed by `ic iallu; dsb sy; isb`.
    - Link with `-Wl,-z,max-page-size=0x1000 -Wl,--no-warn-rwx-segments` to keep ELF `~10.7 KB` instead of `71 KB`.
 4. **OpenOCD 0.12 ZynqMP Reset Sequence (`openocd/scripts/k26_procs.tcl`):**
-   - Force JTAG mode: `BOOT_MODE_USER (0xFF5E0200) = 0x0100`, RMW `CRL_APB.RESET_CTRL (0xFF5E0218) |= 0x10`.
-   - Before loading `k26_qspi_flasher.elf`, pulse ONLY `ACPU0_RESET` (`0xFD1A0104` bit 0) via `k26_park_and_halt_a53_0 1` so Cortex-A53 #0 resets cleanly to EL3 while keeping FSBL's PLLs/DDR4/MIO/GQSPI alive.
-   - Restore QSPI32 boot: `BOOT_MODE_USER = 0x2100`, RMW `RESET_CTRL |= 0x10`.
+   - Force JTAG mode: clear sticky `CSU_MULTI_BOOT (0xFFCA0010) = 0`, `BOOT_MODE_USER (0xFF5E0200) = 0x0100`, RMW `CRL_APB.RESET_CTRL (0xFF5E0218) |= 0x10`.
+   - Before loading `k26_qspi_flasher.elf`, halt A53 #0 cleanly and pulse `ACPU0_PWRON_RESET | APU_L2_RESET | ACPU0_RESET` (`0xFD1A0104 |= 0x501`) via `k26_park_and_halt_a53_0 1` so Cortex-A53 #0 and L1/L2 cache tags reset cleanly to EL3 while keeping FSBL's PLLs/DDR4/MIO/GQSPI alive.
+   - Restore QSPI32 boot: clear sticky `CSU_MULTI_BOOT (0xFFCA0010) = 0`, `BOOT_MODE_USER = 0x2100`, RMW `RESET_CTRL |= 0x10`.
 5. **`.flash` Binary Format (Must Match Between `FlashPackage.cpp`, `pack_flash.ps1`, and `unpack_flash.ps1`):**
    - `0x00..0x07` (`8 B`): Magic `"K26FLSH\0"`
    - `0x08..0x0B` (`4 B`): Version = `1` (uint32 LE)
