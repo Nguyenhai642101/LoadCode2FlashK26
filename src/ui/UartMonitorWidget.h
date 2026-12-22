@@ -1,12 +1,13 @@
 #pragma once
 
-#include <QWidget>
 #include <QSerialPort>
+#include <QWidget>
 
-class QLabel;
-class QLineEdit;
-class QPlainTextEdit;
-class QPushButton;
+QT_BEGIN_NAMESPACE
+namespace Ui {
+class UartMonitorWidget;
+}
+QT_END_NAMESPACE
 
 class UartMonitorWidget : public QWidget {
     Q_OBJECT
@@ -32,13 +33,8 @@ private slots:
     void onSaveLog();
 
 private:
+    Ui::UartMonitorWidget *ui = nullptr;
     QSerialPort *m_serial = nullptr;
-    QLabel *m_statusLabel = nullptr;
-    QPushButton *m_clearBtn = nullptr;
-    QPushButton *m_saveBtn = nullptr;
-    QPlainTextEdit *m_console = nullptr;
-    QLineEdit *m_txEdit = nullptr;
-    QPushButton *m_sendBtn = nullptr;
 
     void updateUiState(bool connected);
     void appendSystemNote(const QString &note);

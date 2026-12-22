@@ -1,0 +1,643 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MainWindow</class>
+ <widget class="QMainWindow" name="MainWindow">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>1000</width>
+    <height>840</height>
+   </rect>
+  </property>
+  <property name="minimumSize">
+   <size>
+    <width>860</width>
+    <height>740</height>
+   </size>
+  </property>
+  <property name="windowTitle">
+   <string>K26 SOM QSPI Flasher v1.0.0</string>
+  </property>
+  <widget class="QWidget" name="centralwidget">
+   <layout class="QVBoxLayout" name="rootLayout" stretch="0,0,0,1">
+    <property name="spacing">
+     <number>10</number>
+    </property>
+    <property name="leftMargin">
+     <number>12</number>
+    </property>
+    <property name="topMargin">
+     <number>10</number>
+    </property>
+    <property name="rightMargin">
+     <number>12</number>
+    </property>
+    <property name="bottomMargin">
+     <number>10</number>
+    </property>
+    <item>
+     <widget class="QFrame" name="connCard">
+      <layout class="QVBoxLayout" name="connVBox">
+       <property name="spacing">
+        <number>8</number>
+       </property>
+       <property name="leftMargin">
+        <number>12</number>
+       </property>
+       <property name="topMargin">
+        <number>10</number>
+       </property>
+       <property name="rightMargin">
+        <number>12</number>
+       </property>
+       <property name="bottomMargin">
+        <number>10</number>
+       </property>
+       <item>
+        <layout class="QHBoxLayout" name="connRow">
+         <property name="spacing">
+          <number>8</number>
+         </property>
+         <item>
+          <widget class="QLabel" name="portLabel">
+           <property name="styleSheet">
+            <string notr="true">background: transparent; font-weight: 600; color: #FFFFFF;</string>
+           </property>
+           <property name="text">
+            <string>Port (COM / JTAG):</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="PortComboBox" name="portCombo">
+           <property name="minimumSize">
+            <size>
+             <width>270</width>
+             <height>0</height>
+            </size>
+           </property>
+           <property name="toolTip">
+            <string>Click to automatically refresh and select COM / JTAG port</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="connectBtn">
+           <property name="minimumSize">
+            <size>
+             <width>100</width>
+             <height>0</height>
+            </size>
+           </property>
+           <property name="text">
+            <string>Connect</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="testJtagBtn">
+           <property name="minimumSize">
+            <size>
+             <width>92</width>
+             <height>0</height>
+            </size>
+           </property>
+           <property name="toolTip">
+            <string>Quick hardware check: verify JTAG connection &amp; read XCK26 IDCODE</string>
+           </property>
+           <property name="text">
+            <string>Test JTAG</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="connSpacer">
+           <property name="orientation">
+            <enum>Qt::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+         <item>
+          <widget class="QLabel" name="connStatusBadge">
+           <property name="text">
+            <string>Not Connected</string>
+           </property>
+           <property name="margin">
+            <number>5</number>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QFrame" name="driverAlertBar">
+         <layout class="QHBoxLayout" name="alertRow" stretch="1,0">
+          <property name="spacing">
+           <number>10</number>
+          </property>
+          <property name="leftMargin">
+           <number>10</number>
+          </property>
+          <property name="topMargin">
+           <number>6</number>
+          </property>
+          <property name="rightMargin">
+           <number>10</number>
+          </property>
+          <property name="bottomMargin">
+           <number>6</number>
+          </property>
+          <item>
+           <widget class="QLabel" name="driverAlertLabel">
+            <property name="styleSheet">
+             <string notr="true">background: transparent; color: #FFADA3; font-weight: 600;</string>
+            </property>
+            <property name="text">
+             <string/>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="driverBtn">
+            <property name="text">
+             <string>Install JTAG Driver</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="fwGroup">
+      <property name="title">
+       <string>1. Firmware Package (.flash)</string>
+      </property>
+      <layout class="QVBoxLayout" name="fwVBox">
+       <property name="spacing">
+        <number>8</number>
+       </property>
+       <item>
+        <layout class="QHBoxLayout" name="pkgRow" stretch="0,1,0">
+         <property name="spacing">
+          <number>8</number>
+         </property>
+         <item>
+          <widget class="QLabel" name="pkgLabel">
+           <property name="minimumSize">
+            <size>
+             <width>105</width>
+             <height>0</height>
+            </size>
+           </property>
+           <property name="text">
+            <string>Firmware (.flash):</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLineEdit" name="pkgEdit">
+           <property name="focusPolicy">
+            <enum>Qt::ClickFocus</enum>
+           </property>
+           <property name="readOnly">
+            <bool>true</bool>
+           </property>
+           <property name="placeholderText">
+            <string>Select K26 firmware package (.flash)...</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="browsePkgBtn">
+           <property name="minimumSize">
+            <size>
+             <width>145</width>
+             <height>0</height>
+            </size>
+           </property>
+           <property name="text">
+            <string>Select .flash File...</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QFrame" name="pkgMetaBox">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+           <horstretch>0</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
+         <layout class="QHBoxLayout" name="pkgMetaRow">
+          <property name="spacing">
+           <number>12</number>
+          </property>
+          <property name="leftMargin">
+           <number>10</number>
+          </property>
+          <property name="topMargin">
+           <number>7</number>
+          </property>
+          <property name="rightMargin">
+           <number>10</number>
+          </property>
+          <property name="bottomMargin">
+           <number>7</number>
+          </property>
+          <item>
+           <widget class="QLabel" name="pkgStatusBadge">
+            <property name="styleSheet">
+             <string notr="true">background: transparent; color: #A6A6A6; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; font-weight: 500;</string>
+            </property>
+            <property name="text">
+             <string>No .flash package selected</string>
+            </property>
+            <property name="textFormat">
+             <enum>Qt::RichText</enum>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <spacer name="pkgMetaSpacer">
+            <property name="orientation">
+             <enum>Qt::Horizontal</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>40</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+          <item>
+           <widget class="QLabel" name="pkgMetaLabel">
+            <property name="styleSheet">
+             <string notr="true">background: transparent; color: #9CDCFE; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px;</string>
+            </property>
+            <property name="text">
+             <string>Size: —   |   Modified: —   |   MD5: —</string>
+            </property>
+            <property name="textInteractionFlags">
+             <set>Qt::TextSelectableByMouse</set>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="targetStripLabel">
+         <property name="styleSheet">
+          <string notr="true">background: transparent; color: #A6A6A6; font-size: 11px; padding-top: 2px;</string>
+         </property>
+         <property name="text">
+          <string>Target: K26 SOM / KV260 QSPI Flash (Offset: 0x00200000)   |   Auto-Verify: CRC32   |   Auto BP Unlock</string>
+         </property>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+    </item>
+    <item>
+     <widget class="QGroupBox" name="progGroup">
+      <property name="title">
+       <string>2. Flashing Progress</string>
+      </property>
+      <layout class="QVBoxLayout" name="progLayout">
+       <property name="spacing">
+        <number>8</number>
+       </property>
+       <item>
+        <layout class="QHBoxLayout" name="actionRow" stretch="0,0,1">
+         <property name="spacing">
+          <number>8</number>
+         </property>
+         <item>
+          <widget class="QPushButton" name="startBtn">
+           <property name="minimumSize">
+            <size>
+             <width>160</width>
+             <height>36</height>
+            </size>
+           </property>
+           <property name="text">
+            <string>Start Flash</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="abortBtn">
+           <property name="enabled">
+            <bool>false</bool>
+           </property>
+           <property name="minimumSize">
+            <size>
+             <width>96</width>
+             <height>36</height>
+            </size>
+           </property>
+           <property name="text">
+            <string>Abort</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="resultBanner">
+           <property name="styleSheet">
+            <string notr="true">background: #252526; color: #E0E0E0; border: 1px solid #3E3E42; border-left: 3px solid #007ACC; border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;</string>
+           </property>
+           <property name="text">
+            <string>Ready — Connect device, select firmware package (.flash), and click Start Flash</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignLeading|Qt::AlignLeft|Qt::AlignVCenter</set>
+           </property>
+           <property name="wordWrap">
+            <bool>true</bool>
+           </property>
+           <property name="margin">
+            <number>8</number>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="barInfoRow">
+         <item>
+          <widget class="QLabel" name="phaseLabel">
+           <property name="styleSheet">
+            <string notr="true">background: transparent; font-weight: 600; color: #D4D4D4;</string>
+           </property>
+           <property name="text">
+            <string>Idle</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="barInfoSpacer">
+           <property name="orientation">
+            <enum>Qt::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+         <item>
+          <widget class="QLabel" name="metricsLabel">
+           <property name="styleSheet">
+            <string notr="true">background: transparent; color: #9CDCFE; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px;</string>
+           </property>
+           <property name="text">
+            <string/>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QProgressBar" name="progressBar">
+         <property name="minimumSize">
+          <size>
+           <width>0</width>
+           <height>20</height>
+          </size>
+         </property>
+         <property name="value">
+          <number>0</number>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="StepChecklistWidget" name="checklist" native="true"/>
+       </item>
+      </layout>
+     </widget>
+    </item>
+    <item>
+     <widget class="QTabWidget" name="drawerTabs">
+      <property name="minimumSize">
+       <size>
+        <width>0</width>
+        <height>180</height>
+       </size>
+      </property>
+      <property name="currentIndex">
+       <number>0</number>
+      </property>
+      <widget class="UartMonitorWidget" name="uartMonitor">
+       <attribute name="title">
+        <string>UART Console</string>
+       </attribute>
+      </widget>
+      <widget class="QWidget" name="logTab">
+       <property name="styleSheet">
+        <string notr="true">background-color: #1E1E1E;</string>
+       </property>
+       <attribute name="title">
+        <string>Flash Log</string>
+       </attribute>
+       <layout class="QVBoxLayout" name="logLayout" stretch="0,1">
+        <property name="spacing">
+         <number>6</number>
+        </property>
+        <property name="leftMargin">
+         <number>8</number>
+        </property>
+        <property name="topMargin">
+         <number>8</number>
+        </property>
+        <property name="rightMargin">
+         <number>8</number>
+        </property>
+        <property name="bottomMargin">
+         <number>8</number>
+        </property>
+        <item>
+         <layout class="QHBoxLayout" name="logTools">
+          <item>
+           <widget class="QPushButton" name="openLogsBtn">
+            <property name="toolTip">
+             <string>Open daily production flash history CSV logs (%APPDATA%/K26Flasher/logs)</string>
+            </property>
+            <property name="text">
+             <string>Open Logs Folder</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <spacer name="logToolsSpacer">
+            <property name="orientation">
+             <enum>Qt::Horizontal</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>40</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+          <item>
+           <widget class="QPushButton" name="copyLogBtn">
+            <property name="text">
+             <string>Copy Log</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="saveLogBtn">
+            <property name="text">
+             <string>Save Log...</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="clearLogBtn">
+            <property name="text">
+             <string>Clear</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+        <item>
+         <widget class="QPlainTextEdit" name="flashLog">
+          <property name="readOnly">
+           <bool>true</bool>
+          </property>
+          <property name="maximumBlockCount">
+           <number>10000</number>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </widget>
+    </item>
+   </layout>
+  </widget>
+  <widget class="QMenuBar" name="menubar">
+   <widget class="QMenu" name="menuTools">
+    <property name="title">
+     <string>&amp;Tools</string>
+    </property>
+    <addaction name="actionTestJtag"/>
+    <addaction name="actionVerifyOnly"/>
+    <addaction name="actionEraseOnly"/>
+    <addaction name="separator"/>
+    <addaction name="actionInstallDriver"/>
+    <addaction name="actionOpenLogs"/>
+    <addaction name="separator"/>
+    <addaction name="actionAdvancedSettings"/>
+   </widget>
+   <widget class="QMenu" name="menuHelp">
+    <property name="title">
+     <string>&amp;Help</string>
+    </property>
+    <addaction name="actionUserGuide"/>
+    <addaction name="actionAbout"/>
+   </widget>
+   <addaction name="menuTools"/>
+   <addaction name="menuHelp"/>
+  </widget>
+  <widget class="QStatusBar" name="statusbar">
+   <property name="minimumSize">
+    <size>
+     <width>0</width>
+     <height>24</height>
+    </size>
+   </property>
+   <property name="maximumSize">
+    <size>
+     <width>16777215</width>
+     <height>24</height>
+    </size>
+   </property>
+   <property name="sizeGripEnabled">
+    <bool>false</bool>
+   </property>
+  </widget>
+  <action name="actionTestJtag">
+   <property name="text">
+    <string>Test JTAG Connection (Read XCK26 IDCODE)</string>
+   </property>
+  </action>
+  <action name="actionVerifyOnly">
+   <property name="text">
+    <string>Verify Flash Only (CRC32)</string>
+   </property>
+  </action>
+  <action name="actionEraseOnly">
+   <property name="text">
+    <string>Erase QSPI Flash...</string>
+   </property>
+  </action>
+  <action name="actionInstallDriver">
+   <property name="text">
+    <string>Install JTAG IC Driver (Interface 0)...</string>
+   </property>
+  </action>
+  <action name="actionOpenLogs">
+   <property name="text">
+    <string>Open Flash Logs Folder...</string>
+   </property>
+  </action>
+  <action name="actionAdvancedSettings">
+   <property name="text">
+    <string>Advanced JTAG / UART Settings...</string>
+   </property>
+  </action>
+  <action name="actionUserGuide">
+   <property name="text">
+    <string>Quick Start Guide</string>
+   </property>
+  </action>
+  <action name="actionAbout">
+   <property name="text">
+    <string>About K26 QSPI Flasher</string>
+   </property>
+  </action>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>PortComboBox</class>
+   <extends>QComboBox</extends>
+   <header>ui/PortComboBox.h</header>
+  </customwidget>
+  <customwidget>
+   <class>StepChecklistWidget</class>
+   <extends>QWidget</extends>
+   <header>ui/StepChecklistWidget.h</header>
+   <container>1</container>
+  </customwidget>
+  <customwidget>
+   <class>UartMonitorWidget</class>
+   <extends>QWidget</extends>
+   <header>ui/UartMonitorWidget.h</header>
+   <container>1</container>
+  </customwidget>
+ </customwidgets>
+ <resources/>
+ <connections/>
+</ui>

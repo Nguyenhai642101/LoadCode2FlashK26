@@ -9,18 +9,14 @@
 #include <QMainWindow>
 #include <QThread>
 
-class QAction;
-class QComboBox;
-class QFrame;
 class QLabel;
-class QLineEdit;
-class QPlainTextEdit;
-class QProgressBar;
-class QPushButton;
-class QTabWidget;
 class QTimer;
-class StepChecklistWidget;
-class UartMonitorWidget;
+
+QT_BEGIN_NAMESPACE
+namespace Ui {
+class MainWindow;
+}
+QT_END_NAMESPACE
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -83,6 +79,7 @@ private slots:
     void onSaveFlashLog();
 
 private:
+    Ui::MainWindow *ui = nullptr;
     AppConfig m_config;
     FlashPackageInfo m_flashPkg;
     DriverProbeResult m_lastJtagProbe;
@@ -99,46 +96,10 @@ private:
     FlashController *m_controller = nullptr;
     QTimer *m_usbHotplugTimer = nullptr;
 
-    /* Tools menu actions gated during busy operations */
-    QAction *m_verifyOnlyAct = nullptr;
-    QAction *m_eraseOnlyAct = nullptr;
-    QAction *m_testJtagAct = nullptr;
-
-    /* Compact unified COM / JTAG Connection bar */
-    QComboBox *m_portCombo = nullptr;
-    QPushButton *m_connectBtn = nullptr;
-    QPushButton *m_testJtagBtn = nullptr;
-    QLabel *m_connStatusBadge = nullptr;
-
-    /* Missing JTAG IC driver alert bar (shown only when JTAG port/driver is missing) */
-    QFrame *m_driverAlertBar = nullptr;
-    QLabel *m_driverAlertLabel = nullptr;
-    QPushButton *m_installDriverBtn = nullptr;
-
-    /* Encrypted .flash firmware package card */
-    QLineEdit *m_pkgEdit = nullptr;
-    QPushButton *m_browsePkgBtn = nullptr;
-    QLabel *m_pkgStatusBadge = nullptr;
-    QLabel *m_pkgMetaLabel = nullptr;
-
-    /* Flashing controls, progress & 8-step checklist */
-    QPushButton *m_startBtn = nullptr;
-    QPushButton *m_abortBtn = nullptr;
-    QLabel *m_resultBanner = nullptr;
-    QProgressBar *m_progressBar = nullptr;
-    QLabel *m_phaseLabel = nullptr;
-    QLabel *m_metricsLabel = nullptr;
-    StepChecklistWidget *m_checklist = nullptr;
-
-    /* Bottom drawer: UART Console (Tab 0) & Flash Log (Tab 1) */
-    QTabWidget *m_drawerTabs = nullptr;
-    UartMonitorWidget *m_uartMonitor = nullptr;
-    QPlainTextEdit *m_flashLog = nullptr;
     QLabel *m_statusLeftLbl = nullptr;
     QLabel *m_statusRightLbl = nullptr;
 
-    void setupMenuBar();
-    void setupUi();
+    void setupConnections();
     void setupStatusBar();
     void applyStyleSheet();
     void loadSettings();

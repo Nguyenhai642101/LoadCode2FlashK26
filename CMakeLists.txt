@@ -5,6 +5,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network SerialPort)
@@ -50,14 +51,20 @@ endif()
 
 # Shared UI static library (linked by both K26Flasher GUI and UI tests)
 add_library(k26flasher_ui STATIC
+    src/ui/PortComboBox.h
+    src/ui/ThemeLoader.h
     src/ui/StepChecklistWidget.h
     src/ui/StepChecklistWidget.cpp
     src/ui/UartMonitorWidget.h
     src/ui/UartMonitorWidget.cpp
+    src/ui/UartMonitorWidget.ui
     src/ui/DriverSetupDialog.h
     src/ui/DriverSetupDialog.cpp
+    src/ui/DriverSetupDialog.ui
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
+    src/ui/MainWindow.ui
+    src/resources/ui_theme.qrc
 )
 
 target_link_libraries(k26flasher_ui PUBLIC

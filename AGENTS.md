@@ -19,7 +19,7 @@ This document is the authoritative entry point for any AI coding agent (Antigrav
    - **NEVER** bundle `scripts/pack_flash.ps1`, `scripts/pack_flash.bat`, `scripts/unpack_flash.ps1`, or `docs/DEV_QT6_AND_PACKAGING_GUIDE.md` into `staging/` or `dist/K26Flasher-Setup-1.0.0.exe`.
 6. **Target QSPI Offset `0x00200000`:** `FlashController::kDefaultFlashOffset = 0x00200000U` (2 MB, 64 KB sector aligned). Preserves `0x000000..0x1FFFFF` (KV260 Image Selector) so testing works directly on KV260 starter kits.
 7. **Driver Safety (`--iid 0`):** 1-click driver setup (`wdi-simple.exe`) MUST stay strictly locked to `--type 0 --vid 0x0403 --pid <0x6011|0x6010> --iid 0` so FTDI UART COM ports (Interface 1/2/3) are never touched. Keep Zadig as manual fallback.
-8. **UI Theme & Language:** English UI styled in authentic **VS Code Dark+** (`#1E1E1E` base, `#252526` cards, `#323233` menu bar, `#007ACC` accents/status bar). Keep Step 1 titled `"Connect JTAG"` and Step 3 titled `"Load & Run FSBL"` (avoid OpenOCD / PSU Init jargon in operator checklist).
+8. **UI Theme, Qt Designer Forms & Language:** English UI styled in authentic **VS Code Dark+** (`#1E1E1E` base, `#252526` cards, `#323233` menu bar, `#007ACC` accents/status bar, `'Segoe UI'` workbench font + `'Consolas'` terminal/metadata font, WCAG AAA `#9CDCFE` Done text with `#3794FF` `✔`, warm `#E2C08D` Running state with animated dots). All global QSS lives in `src/resources/theme.qss` (loaded via `ThemeLoader.h` / `ui_theme.qrc`), and main window / UART console / Driver dialog layouts live in Qt Designer `.ui` files (`CMAKE_AUTOUIC ON`) for visual editing in Qt Creator. Keep Step 1 titled `"Connect JTAG"` and Step 3 titled `"Load & Run FSBL"` (avoid OpenOCD / PSU Init jargon in operator checklist). Keep `Save Log...` strictly `.txt`-only, auto-refresh COM/JTAG dropdown on popup open (no manual `Refresh` button), and lock COM selection while connected to JTAG.
 
 ---
 
@@ -27,7 +27,7 @@ This document is the authoritative entry point for any AI coding agent (Antigrav
 
 ```text
 LoadCode2CPU/
-├── CMakeLists.txt                   # Builds k26flasher_core, k26flasher_ui, K26Flasher.exe, CTest
+├── CMakeLists.txt                   # Builds k26flasher_core, k26flasher_ui (AUTOUIC), K26Flasher.exe, CTest
 ├── target_flasher/                  # Bare-metal AArch64 QSPI flasher executed in OCM (0xFFFC0000)
 │   ├── linker.ld                    # OCM layout + 4 KB page alignment (-z max-page-size=0x1000)
 │   ├── Makefile                     # Compiles with aarch64-none-elf-gcc (-Wall -Wextra -Werror)
@@ -47,7 +47,7 @@ LoadCode2CPU/
 │                                    # k26_load_and_run_flasher (CPU0-only reset), k26_restore_qspi_boot
 ├── src/
 │   ├── main.cpp                     # SingleInstanceGuard, Fusion + VS Code Dark+ QPalette, MainWindow
-│   ├── resources/                   # resources.qrc (embeds k26_qspi_flasher.elf + app.ico), app.rc
+│   ├── resources/                   # resources.qrc (k26_qspi_flasher.elf + app.ico), ui_theme.qrc, theme.qss, app.rc
 │   ├── core/
 │   │   ├── FlashPackage.h/.cpp      # .flash CNG AES-256-GCM + PBKDF2-HMAC-SHA256 + tar.exe + RAII wipe
 │   │   ├── FirmwareValidator.h/.cpp # BOOT.bin XLNX/size/CRC32 & ELF64 AArch64 validator
@@ -61,12 +61,15 @@ LoadCode2CPU/
 │   │   ├── FlashHistoryLogger.*     # Daily RFC-4180 CSV logger (%APPDATA%/K26Flasher/logs/)
 │   │   └── AppSettings.h/.cpp       # Persistent settings.ini (QStandardPaths::AppConfigLocation)
 │   └── ui/
-│       ├── MainWindow.h/.cpp        # Unified COM/JTAG bar, WM_DEVICECHANGE hot-plug, .flash card,
-│       │                            # 8-step progress, UART/Flash Log tabs, Tools/Help dialogs
-│       ├── StepChecklistWidget.*    # 8-row status & elapsed timer checklist
-│       ├── UartMonitorWidget.*      # QSerialPort console (ANSI/NUL sanitizer, TX line, save log)
-│       └── DriverSetupDialog.*      # 1-Click Interface 0 WinUSB setup + Zadig fallback
-├── tests/                           # 6 CTest suites (43 QTest cases)
+│       ├── PortComboBox.h           # Promoted QComboBox: auto-refreshes COM/JTAG on popup when disconnected
+│       ├── ThemeLoader.h            # Q_INIT_RESOURCE(ui_theme) + :/styles/theme.qss loader for static UI lib
+│       ├── MainWindow.h/.cpp/.ui    # Qt Designer form: unified COM/JTAG bar (no Refresh btn, locks COM on
+│       │                            # JTAG connect), WM_DEVICECHANGE hot-plug, .flash card, 8-step progress,
+│       │                            # UART/Flash Log tabs (.txt export), Tools/Help dialogs
+│       ├── StepChecklistWidget.*    # Promoted 8-row status, WCAG AAA colors & animated-dots timer checklist
+│       ├── UartMonitorWidget.*      # Qt Designer .ui + QSerialPort console (ANSI/NUL sanitizer, TX, .txt save)
+│       └── DriverSetupDialog.*      # Qt Designer .ui: 1-Click Interface 0 WinUSB setup + Zadig fallback
+├── tests/                           # 6 CTest suites (45 QTest cases)
 ├── scripts/
 │   ├── setup_devtools.ps1           # One-time portable toolchain installer into .tools\
 │   ├── build_flasher.ps1            # Builds target_flasher\bin\k26_qspi_flasher.elf

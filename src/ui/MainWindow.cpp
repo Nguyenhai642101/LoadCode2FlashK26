@@ -1,9 +1,11 @@
 #include "MainWindow.h"
 #include "DriverSetupDialog.h"
+#include "PortComboBox.h"
 #include "StepChecklistWidget.h"
+#include "ThemeLoader.h"
 #include "UartMonitorWidget.h"
+#include "ui_MainWindow.h"
 
-#include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -18,29 +20,20 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
-#include <QFrame>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
-#include <QMenuBar>
 #include <QMessageBox>
 #include <QMetaType>
-#include <QPlainTextEdit>
-#include <QProgressBar>
 #include <QPushButton>
 #include <QSerialPortInfo>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QStyle>
-#include <QTabWidget>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
-
-#include <functional>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -51,28 +44,6 @@
 #endif
 
 namespace {
-
-/* Custom QComboBox that auto-refreshes COM/JTAG ports when opened while disconnected */
-class PortComboBox : public QComboBox {
-public:
-    explicit PortComboBox(QWidget *parent = nullptr)
-        : QComboBox(parent)
-    {}
-
-    std::function<void()> beforeShowPopup;
-
-protected:
-    void showPopup() override
-    {
-        if (!isEnabled()) {
-            return;
-        }
-        if (beforeShowPopup) {
-            beforeShowPopup();
-        }
-        QComboBox::showPopup();
-    }
-};
 
 /* Unified VS Code signature blue callout style shared identically across
  * Test JTAG PASS, Flash In Progress, Flash PASS, Verify-Only PASS, Erase-Only PASS */
@@ -97,13 +68,10 @@ QString formatHumanBytes(qint64 bytes)
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
+    , ui(new Ui::MainWindow)
 {
     qRegisterMetaType<FlashJobConfig>("FlashJobConfig");
     qRegisterMetaType<FlashHistoryEntry>("FlashHistoryEntry");
-
-    setWindowTitle(QStringLiteral("K26 SOM QSPI Flasher v1.0.0"));
-    resize(1000, 840);
-    setMinimumSize(860, 740);
 
     m_workerThread = new QThread(this);
     m_controller = new FlashController();
@@ -124,8 +92,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_usbHotplugTimer->setInterval(350);
     connect(m_usbHotplugTimer, &QTimer::timeout, this, &MainWindow::onUsbDeviceChanged);
 
-    setupMenuBar();
-    setupUi();
+    ui->setupUi(this);
+    setupConnections();
     setupStatusBar();
     applyStyleSheet();
     loadSettings();
@@ -139,25 +107,26 @@ MainWindow::~MainWindow()
     if (m_controller) {
         m_controller->requestAbort();
     }
-    if (m_uartMonitor) {
-        m_uartMonitor->disconnectPort();
+    if (ui && ui->uartMonitor) {
+        ui->uartMonitor->disconnectPort();
     }
     if (m_workerThread && m_workerThread->isRunning()) {
         m_workerThread->quit();
         m_workerThread->wait(5000);
     }
+    delete ui;
 }
 
 bool MainWindow::isPortSelectorEnabled() const
 {
-    return m_portCombo && m_portCombo->isEnabled();
+    return ui && ui->portCombo && ui->portCombo->isEnabled();
 }
 
 void MainWindow::openPortDropdownForTest()
 {
-    if (m_portCombo) {
-        m_portCombo->showPopup();
-        m_portCombo->hidePopup();
+    if (ui && ui->portCombo) {
+        ui->portCombo->showPopup();
+        ui->portCombo->hidePopup();
     }
 }
 
@@ -166,9 +135,9 @@ void MainWindow::setJtagConnectedForTest(bool connected, JtagDriverState jtagSta
     m_lastJtagProbe.state = jtagState;
     if (jtagState == JtagDriverState::ReadyWinUsb) {
         m_lastJtagProbe.summaryText = QStringLiteral("FT4232H Interface 0 (WinUSB Ready)");
-        m_driverAlertBar->setVisible(false);
+        ui->driverAlertBar->setVisible(false);
     } else {
-        m_driverAlertBar->setVisible(true);
+        ui->driverAlertBar->setVisible(true);
     }
     m_connected = connected;
     updateConnectionBadge();
@@ -177,32 +146,32 @@ void MainWindow::setJtagConnectedForTest(bool connected, JtagDriverState jtagSta
 
 bool MainWindow::isDriverAlertVisible() const
 {
-    return m_driverAlertBar && !m_driverAlertBar->isHidden();
+    return ui && ui->driverAlertBar && !ui->driverAlertBar->isHidden();
 }
 
 QString MainWindow::connectionStatusText() const
 {
-    return m_connStatusBadge ? m_connStatusBadge->text() : QString();
+    return (ui && ui->connStatusBadge) ? ui->connStatusBadge->text() : QString();
 }
 
 QString MainWindow::flashPackageDisplayName() const
 {
-    return m_pkgEdit ? m_pkgEdit->text() : QString();
+    return (ui && ui->pkgEdit) ? ui->pkgEdit->text() : QString();
 }
 
 QString MainWindow::flashPackageMetaText() const
 {
-    return m_pkgMetaLabel ? m_pkgMetaLabel->text() : QString();
+    return (ui && ui->pkgMetaLabel) ? ui->pkgMetaLabel->text() : QString();
 }
 
 bool MainWindow::isStartFlashEnabled() const
 {
-    return m_startBtn && m_startBtn->isEnabled();
+    return ui && ui->startBtn && ui->startBtn->isEnabled();
 }
 
 bool MainWindow::isTestJtagEnabled() const
 {
-    return m_testJtagBtn && m_testJtagBtn->isEnabled();
+    return ui && ui->testJtagBtn && ui->testJtagBtn->isEnabled();
 }
 
 bool MainWindow::loadFlashPackage(const QString &flashPath, bool showErrorDialog)
@@ -213,7 +182,7 @@ bool MainWindow::loadFlashPackage(const QString &flashPath, bool showErrorDialog
 
     if (!info.valid) {
         m_flashPkg = FlashPackageInfo{};
-        m_pkgEdit->clear();
+        ui->pkgEdit->clear();
         updatePackageDisplay();
         updateActionButtons();
 
@@ -229,8 +198,8 @@ bool MainWindow::loadFlashPackage(const QString &flashPath, bool showErrorDialog
 
     m_flashPkg = info;
     /* Display ONLY package filename — never expose any internal/temp paths */
-    m_pkgEdit->setText(m_flashPkg.packageFileName);
-    m_pkgEdit->setToolTip(QDir::toNativeSeparators(m_flashPkg.packagePath));
+    ui->pkgEdit->setText(m_flashPkg.packageFileName);
+    ui->pkgEdit->setToolTip(QDir::toNativeSeparators(m_flashPkg.packagePath));
     updatePackageDisplay();
     updateActionButtons();
     return true;
@@ -260,19 +229,19 @@ void MainWindow::startTestJtagForTest()
 
 void MainWindow::setDrawerTabIndex(int index)
 {
-    if (m_drawerTabs && index >= 0 && index < m_drawerTabs->count()) {
-        m_drawerTabs->setCurrentIndex(index);
+    if (ui && ui->drawerTabs && index >= 0 && index < ui->drawerTabs->count()) {
+        ui->drawerTabs->setCurrentIndex(index);
     }
 }
 
 QString MainWindow::flashLogText() const
 {
-    return m_flashLog ? m_flashLog->toPlainText() : QString();
+    return (ui && ui->flashLog) ? ui->flashLog->toPlainText() : QString();
 }
 
 QString MainWindow::resultBannerText() const
 {
-    return m_resultBanner ? m_resultBanner->text() : QString();
+    return (ui && ui->resultBanner) ? ui->resultBanner->text() : QString();
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
@@ -316,35 +285,51 @@ bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, qintptr
     return QMainWindow::nativeEvent(eventType, message, result);
 }
 
-void MainWindow::setupMenuBar()
+void MainWindow::setupConnections()
 {
-    QMenu *toolsMenu = menuBar()->addMenu(QStringLiteral("&Tools"));
-    m_testJtagAct = toolsMenu->addAction(QStringLiteral("Test JTAG Connection (Read XCK26 IDCODE)"));
-    m_verifyOnlyAct = toolsMenu->addAction(QStringLiteral("Verify Flash Only (CRC32)"));
-    m_eraseOnlyAct = toolsMenu->addAction(QStringLiteral("Erase QSPI Flash..."));
-    toolsMenu->addSeparator();
-    QAction *driverAct = toolsMenu->addAction(QStringLiteral("Install JTAG IC Driver (Interface 0)..."));
-    QAction *logsAct = toolsMenu->addAction(QStringLiteral("Open Flash Logs Folder..."));
-    toolsMenu->addSeparator();
-    QAction *advAct = toolsMenu->addAction(QStringLiteral("Advanced JTAG / UART Settings..."));
+    ui->driverAlertBar->setVisible(false);
 
-    connect(m_testJtagAct, &QAction::triggered, this, &MainWindow::onTestJtag);
-    connect(m_verifyOnlyAct, &QAction::triggered, this, &MainWindow::onVerifyFlashOnly);
-    connect(m_eraseOnlyAct, &QAction::triggered, this, &MainWindow::onEraseFlashOnly);
-    connect(driverAct, &QAction::triggered, this, &MainWindow::onOpenDriverSetup);
-    connect(logsAct, &QAction::triggered, this, &MainWindow::onOpenFlashLogsFolder);
-    connect(advAct, &QAction::triggered, this, &MainWindow::onOpenAdvancedSettings);
+    QFont mono;
+    mono.setFamilies({QStringLiteral("Consolas"), QStringLiteral("Courier New")});
+    mono.setPointSize(9);
+    mono.setStyleHint(QFont::Monospace);
+    ui->flashLog->setFont(mono);
 
-    QMenu *helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
-    QAction *guideAct = helpMenu->addAction(QStringLiteral("Quick Start Guide"));
-    QAction *aboutAct = helpMenu->addAction(QStringLiteral("About K26 QSPI Flasher"));
-    connect(guideAct, &QAction::triggered, this, &MainWindow::onOpenUserGuide);
-    connect(aboutAct, &QAction::triggered, this, &MainWindow::onAbout);
+    /* Menu bar actions (defined visually in MainWindow.ui) */
+    connect(ui->actionTestJtag, &QAction::triggered, this, &MainWindow::onTestJtag);
+    connect(ui->actionVerifyOnly, &QAction::triggered, this, &MainWindow::onVerifyFlashOnly);
+    connect(ui->actionEraseOnly, &QAction::triggered, this, &MainWindow::onEraseFlashOnly);
+    connect(ui->actionInstallDriver, &QAction::triggered, this, &MainWindow::onOpenDriverSetup);
+    connect(ui->actionOpenLogs, &QAction::triggered, this, &MainWindow::onOpenFlashLogsFolder);
+    connect(ui->actionAdvancedSettings, &QAction::triggered, this, &MainWindow::onOpenAdvancedSettings);
+    connect(ui->actionUserGuide, &QAction::triggered, this, &MainWindow::onOpenUserGuide);
+    connect(ui->actionAbout, &QAction::triggered, this, &MainWindow::onAbout);
+
+    /* Connection bar & UART monitor */
+    connect(ui->portCombo, &PortComboBox::aboutToShowPopup, this, &MainWindow::onPortDropdownAboutToShow);
+    connect(ui->connectBtn, &QPushButton::clicked, this, &MainWindow::onToggleConnect);
+    connect(ui->testJtagBtn, &QPushButton::clicked, this, &MainWindow::onTestJtag);
+    connect(ui->driverBtn, &QPushButton::clicked, this, &MainWindow::onOpenDriverSetup);
+    connect(ui->uartMonitor, &UartMonitorWidget::connectionStateChanged,
+            this, &MainWindow::onUartConnectionChanged);
+
+    /* Firmware package card */
+    connect(ui->browsePkgBtn, &QPushButton::clicked, this, &MainWindow::onBrowseFlashPackage);
+
+    /* Flashing action buttons */
+    connect(ui->startBtn, &QPushButton::clicked, this, &MainWindow::onStartFlash);
+    connect(ui->abortBtn, &QPushButton::clicked, this, &MainWindow::onAbortFlash);
+
+    /* Flash Log toolbar */
+    connect(ui->openLogsBtn, &QPushButton::clicked, this, &MainWindow::onOpenFlashLogsFolder);
+    connect(ui->copyLogBtn, &QPushButton::clicked, this, &MainWindow::onCopyFlashLog);
+    connect(ui->saveLogBtn, &QPushButton::clicked, this, &MainWindow::onSaveFlashLog);
+    connect(ui->clearLogBtn, &QPushButton::clicked, ui->flashLog, &QPlainTextEdit::clear);
 }
 
 void MainWindow::setupStatusBar()
 {
-    QStatusBar *sb = statusBar();
+    QStatusBar *sb = ui->statusbar;
     sb->setSizeGripEnabled(false);
     sb->setFixedHeight(24);
 
@@ -357,317 +342,10 @@ void MainWindow::setupStatusBar()
     sb->addPermanentWidget(m_statusRightLbl);
 }
 
-void MainWindow::setupUi()
-{
-    auto *central = new QWidget(this);
-    setCentralWidget(central);
-
-    auto *root = new QVBoxLayout(central);
-    root->setContentsMargins(12, 10, 12, 10);
-    root->setSpacing(10);
-
-    /* =====================================================================
-     * Compact Unified Connection Panel: Port (COM / JTAG) + Connect + Test JTAG
-     * ===================================================================== */
-    auto *connCard = new QFrame(central);
-    connCard->setObjectName(QStringLiteral("connCard"));
-    auto *connVBox = new QVBoxLayout(connCard);
-    connVBox->setContentsMargins(12, 10, 12, 10);
-    connVBox->setSpacing(8);
-
-    auto *connRow = new QHBoxLayout();
-    connRow->setSpacing(8);
-
-    auto *portLbl = new QLabel(QStringLiteral("Port (COM / JTAG):"), connCard);
-    portLbl->setStyleSheet(QStringLiteral("background: transparent; font-weight: 600; color: #FFFFFF;"));
-    connRow->addWidget(portLbl);
-
-    auto *portCombo = new PortComboBox(connCard);
-    portCombo->setMinimumWidth(270);
-    portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
-    portCombo->beforeShowPopup = [this]() { onPortDropdownAboutToShow(); };
-    m_portCombo = portCombo;
-    connRow->addWidget(m_portCombo);
-
-    m_connectBtn = new QPushButton(QStringLiteral("Connect"), connCard);
-    m_connectBtn->setObjectName(QStringLiteral("connectBtn"));
-    m_connectBtn->setMinimumWidth(100);
-    connRow->addWidget(m_connectBtn);
-
-    m_testJtagBtn = new QPushButton(QStringLiteral("Test JTAG"), connCard);
-    m_testJtagBtn->setObjectName(QStringLiteral("testJtagBtn"));
-    m_testJtagBtn->setToolTip(QStringLiteral("Quick hardware check: verify JTAG connection & read XCK26 IDCODE"));
-    m_testJtagBtn->setMinimumWidth(92);
-    connRow->addWidget(m_testJtagBtn);
-
-    connRow->addStretch();
-
-    m_connStatusBadge = new QLabel(QStringLiteral("Not Connected"), connCard);
-    m_connStatusBadge->setMargin(5);
-    connRow->addWidget(m_connStatusBadge);
-
-    connVBox->addLayout(connRow);
-
-    /* Alert banner shown whenever JTAG port/driver is missing */
-    m_driverAlertBar = new QFrame(connCard);
-    m_driverAlertBar->setObjectName(QStringLiteral("driverAlertBar"));
-    auto *alertRow = new QHBoxLayout(m_driverAlertBar);
-    alertRow->setContentsMargins(10, 6, 10, 6);
-    alertRow->setSpacing(10);
-
-    m_driverAlertLabel = new QLabel(m_driverAlertBar);
-    m_driverAlertLabel->setWordWrap(true);
-    m_driverAlertLabel->setStyleSheet(QStringLiteral("background: transparent; color: #FFADA3; font-weight: 600;"));
-    alertRow->addWidget(m_driverAlertLabel, 1);
-
-    m_installDriverBtn = new QPushButton(QStringLiteral("Install JTAG Driver"), m_driverAlertBar);
-    m_installDriverBtn->setObjectName(QStringLiteral("driverBtn"));
-    alertRow->addWidget(m_installDriverBtn);
-
-    m_driverAlertBar->setVisible(false);
-    connVBox->addWidget(m_driverAlertBar);
-
-    root->addWidget(connCard);
-
-    /* =====================================================================
-     * 1. Firmware Package (.flash only — streamlined & secure)
-     * ===================================================================== */
-    auto *fwGroup = new QGroupBox(QStringLiteral("1. Firmware Package (.flash)"), central);
-    auto *fwVBox = new QVBoxLayout(fwGroup);
-    fwVBox->setSpacing(8);
-
-    auto *pkgRow = new QHBoxLayout();
-    pkgRow->setSpacing(8);
-    auto *pkgLbl = new QLabel(QStringLiteral("Firmware (.flash):"), fwGroup);
-    pkgLbl->setMinimumWidth(105);
-    m_pkgEdit = new QLineEdit(fwGroup);
-    m_pkgEdit->setReadOnly(true);
-    m_pkgEdit->setFocusPolicy(Qt::ClickFocus);
-    m_pkgEdit->setPlaceholderText(QStringLiteral("Select K26 firmware package (.flash)..."));
-    m_browsePkgBtn = new QPushButton(QStringLiteral("Select .flash File..."), fwGroup);
-    m_browsePkgBtn->setMinimumWidth(145);
-    pkgRow->addWidget(pkgLbl);
-    pkgRow->addWidget(m_pkgEdit, 1);
-    pkgRow->addWidget(m_browsePkgBtn);
-    fwVBox->addLayout(pkgRow);
-
-    auto *pkgMetaBox = new QFrame(fwGroup);
-    pkgMetaBox->setObjectName(QStringLiteral("pkgMetaBox"));
-    pkgMetaBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *pkgMetaRow = new QHBoxLayout(pkgMetaBox);
-    pkgMetaRow->setContentsMargins(10, 7, 10, 7);
-    pkgMetaRow->setSpacing(12);
-
-    m_pkgStatusBadge = new QLabel(QStringLiteral("No .flash package selected"), pkgMetaBox);
-    m_pkgStatusBadge->setTextFormat(Qt::RichText);
-    m_pkgStatusBadge->setStyleSheet(QStringLiteral(
-        "background: transparent; color: #A6A6A6; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; font-weight: 500;"));
-    m_pkgMetaLabel = new QLabel(QStringLiteral("Size: —   |   Modified: —   |   MD5: —"), pkgMetaBox);
-    m_pkgMetaLabel->setStyleSheet(QStringLiteral(
-        "background: transparent; color: #9CDCFE; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px;"));
-    m_pkgMetaLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    pkgMetaRow->addWidget(m_pkgStatusBadge);
-    pkgMetaRow->addStretch();
-    pkgMetaRow->addWidget(m_pkgMetaLabel);
-    fwVBox->addWidget(pkgMetaBox);
-
-    auto *targetStrip = new QLabel(
-        QStringLiteral("Target: K26 SOM / KV260 QSPI Flash (Offset: 0x00200000)   |   Auto-Verify: CRC32   |   Auto BP Unlock"),
-        fwGroup);
-    targetStrip->setStyleSheet(QStringLiteral("background: transparent; color: #A6A6A6; font-size: 11px; padding-top: 2px;"));
-    fwVBox->addWidget(targetStrip);
-
-    root->addWidget(fwGroup);
-
-    /* =====================================================================
-     * 2. Flashing Progress & 8-Step Checklist
-     * ===================================================================== */
-    auto *progGroup = new QGroupBox(QStringLiteral("2. Flashing Progress"), central);
-    auto *progLayout = new QVBoxLayout(progGroup);
-    progLayout->setSpacing(8);
-
-    auto *actionRow = new QHBoxLayout();
-    m_startBtn = new QPushButton(QStringLiteral("Start Flash"), progGroup);
-    m_startBtn->setObjectName(QStringLiteral("startBtn"));
-    m_startBtn->setMinimumHeight(36);
-    m_startBtn->setMinimumWidth(160);
-
-    m_abortBtn = new QPushButton(QStringLiteral("Abort"), progGroup);
-    m_abortBtn->setObjectName(QStringLiteral("abortBtn"));
-    m_abortBtn->setMinimumHeight(36);
-    m_abortBtn->setMinimumWidth(96);
-    m_abortBtn->setEnabled(false);
-
-    m_resultBanner = new QLabel(QStringLiteral("Ready — Connect device, select firmware package (.flash), and click Start Flash"), progGroup);
-    m_resultBanner->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
-    m_resultBanner->setWordWrap(true);
-    m_resultBanner->setMargin(8);
-    m_resultBanner->setStyleSheet(QStringLiteral(
-        "background: #252526; color: #E0E0E0; border: 1px solid #3E3E42; border-left: 3px solid #007ACC; "
-        "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
-
-    actionRow->addWidget(m_startBtn);
-    actionRow->addWidget(m_abortBtn);
-    actionRow->addWidget(m_resultBanner, 1);
-    progLayout->addLayout(actionRow);
-
-    auto *barInfoRow = new QHBoxLayout();
-    m_phaseLabel = new QLabel(QStringLiteral("Idle"), progGroup);
-    m_phaseLabel->setStyleSheet(QStringLiteral("background: transparent; font-weight: 600; color: #D4D4D4;"));
-    m_metricsLabel = new QLabel(QString(), progGroup);
-    m_metricsLabel->setStyleSheet(QStringLiteral(
-        "background: transparent; color: #9CDCFE; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px;"));
-    barInfoRow->addWidget(m_phaseLabel);
-    barInfoRow->addStretch();
-    barInfoRow->addWidget(m_metricsLabel);
-    progLayout->addLayout(barInfoRow);
-
-    m_progressBar = new QProgressBar(progGroup);
-    m_progressBar->setRange(0, 100);
-    m_progressBar->setValue(0);
-    m_progressBar->setMinimumHeight(20);
-    progLayout->addWidget(m_progressBar);
-
-    m_checklist = new StepChecklistWidget(progGroup);
-    progLayout->addWidget(m_checklist);
-
-    root->addWidget(progGroup);
-
-    /* =====================================================================
-     * Bottom Panel (VS Code Integrated Terminal Style): UART Console & Flash Log
-     * ===================================================================== */
-    m_drawerTabs = new QTabWidget(central);
-    m_drawerTabs->setMinimumHeight(180);
-
-    m_uartMonitor = new UartMonitorWidget(m_drawerTabs);
-    m_drawerTabs->addTab(m_uartMonitor, QStringLiteral("UART Console"));
-
-    auto *logTab = new QWidget(m_drawerTabs);
-    logTab->setStyleSheet(QStringLiteral("background-color: #1E1E1E;"));
-    auto *logLayout = new QVBoxLayout(logTab);
-    logLayout->setContentsMargins(8, 8, 8, 8);
-    logLayout->setSpacing(6);
-
-    auto *logTools = new QHBoxLayout();
-    auto *openLogsBtn = new QPushButton(QStringLiteral("Open Logs Folder"), logTab);
-    openLogsBtn->setToolTip(QStringLiteral("Open daily production flash history CSV logs (%APPDATA%/K26Flasher/logs)"));
-    auto *copyLogBtn = new QPushButton(QStringLiteral("Copy Log"), logTab);
-    auto *saveLogBtn = new QPushButton(QStringLiteral("Save Log..."), logTab);
-    auto *clearLogBtn = new QPushButton(QStringLiteral("Clear"), logTab);
-    logTools->addWidget(openLogsBtn);
-    logTools->addStretch();
-    logTools->addWidget(copyLogBtn);
-    logTools->addWidget(saveLogBtn);
-    logTools->addWidget(clearLogBtn);
-    logLayout->addLayout(logTools);
-
-    m_flashLog = new QPlainTextEdit(logTab);
-    m_flashLog->setReadOnly(true);
-    m_flashLog->setMaximumBlockCount(10000);
-    QFont mono;
-    mono.setFamilies({QStringLiteral("Consolas"), QStringLiteral("Courier New")});
-    mono.setPointSize(9);
-    mono.setStyleHint(QFont::Monospace);
-    m_flashLog->setFont(mono);
-    logLayout->addWidget(m_flashLog, 1);
-
-    m_drawerTabs->addTab(logTab, QStringLiteral("Flash Log"));
-
-    root->addWidget(m_drawerTabs, 1);
-
-    /* Signals */
-    connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onToggleConnect);
-    connect(m_testJtagBtn, &QPushButton::clicked, this, &MainWindow::onTestJtag);
-    connect(m_installDriverBtn, &QPushButton::clicked, this, &MainWindow::onOpenDriverSetup);
-    connect(m_uartMonitor, &UartMonitorWidget::connectionStateChanged,
-            this, &MainWindow::onUartConnectionChanged);
-
-    connect(m_browsePkgBtn, &QPushButton::clicked, this, &MainWindow::onBrowseFlashPackage);
-
-    connect(m_startBtn, &QPushButton::clicked, this, &MainWindow::onStartFlash);
-    connect(m_abortBtn, &QPushButton::clicked, this, &MainWindow::onAbortFlash);
-
-    connect(openLogsBtn, &QPushButton::clicked, this, &MainWindow::onOpenFlashLogsFolder);
-    connect(copyLogBtn, &QPushButton::clicked, this, &MainWindow::onCopyFlashLog);
-    connect(saveLogBtn, &QPushButton::clicked, this, &MainWindow::onSaveFlashLog);
-    connect(clearLogBtn, &QPushButton::clicked, m_flashLog, &QPlainTextEdit::clear);
-}
-
 void MainWindow::applyStyleSheet()
 {
-    /* Authentic Visual Studio Code Dark+ Theme */
-    setStyleSheet(QStringLiteral(
-        "QMainWindow, QWidget { background-color: #1E1E1E; color: #D4D4D4; font-family: 'Segoe UI', sans-serif; }"
-        "QMenuBar { background-color: #323233; color: #CCCCCC; border-bottom: 1px solid #252526; padding: 2px 6px; }"
-        "QMenuBar::item { background: transparent; color: #CCCCCC; padding: 4px 10px; border-radius: 3px; }"
-        "QMenuBar::item:selected { background: #454646; color: #FFFFFF; }"
-        "QMenu { background-color: #252526; color: #CCCCCC; border: 1px solid #454545; padding: 4px 0; }"
-        "QMenu::item { padding: 5px 24px; color: #CCCCCC; }"
-        "QMenu::item:selected { background-color: #094771; color: #FFFFFF; }"
-        "QMenu::item:disabled { color: #8C8C8C; }"
-        "QMenu::separator { height: 1px; background: #454545; margin: 4px 8px; }"
-        "QStatusBar { background-color: #007ACC; color: #FFFFFF; border-top: 1px solid #0062A3; }"
-        "QStatusBar::item { border: none; }"
-        "QLabel#statusBarLabel { background: transparent; color: #FFFFFF; font-size: 11px; font-weight: 500; }"
-        "QLabel { background: transparent; color: #CCCCCC; }"
-        "QFrame#connCard { background-color: #252526; border: 1px solid #3E3E42; border-radius: 4px; }"
-        "QFrame#pkgMetaBox { background-color: #1E1E1E; border: 1px solid #3E3E42; border-radius: 3px; }"
-        "QFrame#driverAlertBar { background-color: #3A1D1D; border: 1px solid #BE1100; border-radius: 3px; }"
-        "QGroupBox { background-color: #252526; border: 1px solid #3E3E42; border-radius: 4px; "
-        "            margin-top: 10px; padding: 14px 10px 10px 10px; font-weight: 600; color: #E0E0E0; }"
-        "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 6px; color: #E0E0E0; background-color: #1E1E1E; }"
-        "QLineEdit, QComboBox { background: #3C3C3C; border: 1px solid #474747; border-radius: 3px; "
-        "                       padding: 4px 8px; color: #D4D4D4; selection-background-color: #264F78; selection-color: #FFFFFF; }"
-        "QComboBox:hover:enabled { border: 1px solid #007ACC; }"
-        "QLineEdit:focus, QComboBox:focus { border: 1px solid #007FD4; }"
-        "QLineEdit:read-only { background: #2D2D30; color: #CCCCCC; border: 1px solid #3E3E42; }"
-        "QLineEdit:disabled, QComboBox:disabled { background: #2D2D30; color: #8C8C8C; border: 1px solid #3E3E42; }"
-        "QComboBox QAbstractItemView { background: #252526; color: #CCCCCC; selection-background-color: #094771; selection-color: #FFFFFF; border: 1px solid #454545; }"
-        "QPushButton { background: #3C3C3C; border: 1px solid #474747; border-radius: 3px; "
-        "              padding: 5px 12px; color: #CCCCCC; font-weight: 500; }"
-        "QPushButton:hover { background: #4B4B4D; border-color: #5A5A5C; color: #FFFFFF; }"
-        "QPushButton:pressed { background: #333336; }"
-        "QPushButton:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
-        "QPushButton#connectBtn { background: #0E639C; color: #FFFFFF; border: 1px solid #1177BB; font-weight: 500; }"
-        "QPushButton#connectBtn:hover { background: #1177BB; }"
-        "QPushButton#connectBtn[connected=\"true\"] { background: #3C3C3C; color: #FFFFFF; border: 1px solid #3794FF; font-weight: 500; }"
-        "QPushButton#connectBtn[connected=\"true\"]:hover { background: #5A2525; border-color: #F14C4C; color: #FFFFFF; }"
-        "QPushButton#connectBtn:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
-        "QPushButton#testJtagBtn { background: #2D2D30; color: #9CDCFE; border: 1px solid #007ACC; font-weight: 500; }"
-        "QPushButton#testJtagBtn:hover { background: #183049; color: #FFFFFF; }"
-        "QPushButton#testJtagBtn:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
-        "QPushButton#driverBtn { background: #C72E2E; color: #FFFFFF; border: 1px solid #F14C4C; font-weight: 500; padding: 5px 14px; }"
-        "QPushButton#driverBtn:hover { background: #D93838; }"
-        "QPushButton#startBtn { background: #0E639C; color: #FFFFFF; border: 1px solid #1177BB; "
-        "                       font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500; }"
-        "QPushButton#startBtn:hover { background: #1177BB; }"
-        "QPushButton#startBtn:pressed { background: #0D5689; }"
-        "QPushButton#startBtn:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
-        "QPushButton#abortBtn { background: #A1260D; color: #FFFFFF; border: 1px solid #C72E2E; "
-        "                       font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500; }"
-        "QPushButton#abortBtn:hover { background: #C72E2E; }"
-        "QPushButton#abortBtn:disabled { background: #2D2D30; color: #8C8C8C; border-color: #3E3E42; }"
-        "QProgressBar { border: 1px solid #3E3E42; border-radius: 3px; text-align: center; "
-        "               background: #1E1E1E; color: #FFFFFF; font-weight: 600; }"
-        "QProgressBar::chunk { background-color: #007ACC; border-radius: 2px; }"
-        "QTabWidget::pane { background: #1E1E1E; border: 1px solid #3E3E42; border-radius: 0px; top: -1px; }"
-        "QTabBar::tab { background: #2D2D30; color: #B4B4B4; border: 1px solid #252526; border-bottom: none; "
-        "               padding: 6px 16px; margin-right: 1px; font-weight: 500; }"
-        "QTabBar::tab:hover { background: #333336; color: #D4D4D4; }"
-        "QTabBar::tab:selected { background: #1E1E1E; color: #FFFFFF; font-weight: 600; "
-        "                        border-top: 2px solid #007ACC; border-left: 1px solid #3E3E42; border-right: 1px solid #3E3E42; }"
-        "QPlainTextEdit { background-color: #181818; color: #CCCCCC; border: 1px solid #3E3E42; border-radius: 3px; "
-        "                 font-family: 'Consolas', 'Courier New', monospace; font-size: 12px; "
-        "                 selection-background-color: #264F78; selection-color: #FFFFFF; }"
-        "QScrollBar:vertical { background: #1E1E1E; width: 10px; margin: 0; }"
-        "QScrollBar::handle:vertical { background: #424242; min-height: 24px; border-radius: 3px; }"
-        "QScrollBar::handle:vertical:hover { background: #555555; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
-        "QScrollBar:horizontal { background: #1E1E1E; height: 10px; margin: 0; }"
-        "QScrollBar::handle:horizontal { background: #424242; min-width: 24px; border-radius: 3px; }"
-        "QScrollBar::handle:horizontal:hover { background: #555555; }"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }"
-    ));
+    /* Load centralized VS Code Dark+ theme from src/resources/theme.qss */
+    setStyleSheet(UiTheme::loadVsCodeDarkStyleSheet());
 }
 
 void MainWindow::loadSettings()
@@ -678,8 +356,8 @@ void MainWindow::loadSettings()
         const FlashPackageInfo info = FlashPackage::inspectPackage(m_config.flashPackagePath);
         if (info.valid) {
             m_flashPkg = info;
-            m_pkgEdit->setText(m_flashPkg.packageFileName);
-            m_pkgEdit->setToolTip(QDir::toNativeSeparators(m_flashPkg.packagePath));
+            ui->pkgEdit->setText(m_flashPkg.packageFileName);
+            ui->pkgEdit->setToolTip(QDir::toNativeSeparators(m_flashPkg.packagePath));
         }
     }
     updatePackageDisplay();
@@ -688,7 +366,7 @@ void MainWindow::loadSettings()
 void MainWindow::saveSettings()
 {
     m_config.flashPackagePath = m_flashPkg.valid ? m_flashPkg.packagePath : QString();
-    const QString portData = m_portCombo->currentData().toString();
+    const QString portData = ui->portCombo->currentData().toString();
     if (!portData.isEmpty()) {
         m_config.uartPortName = portData;
     }
@@ -697,9 +375,9 @@ void MainWindow::saveSettings()
 
 void MainWindow::refreshComPortList(const QString &preferredPort)
 {
-    const QSignalBlocker blocker(m_portCombo);
-    const QString prev = preferredPort.isEmpty() ? m_portCombo->currentData().toString() : preferredPort;
-    m_portCombo->clear();
+    const QSignalBlocker blocker(ui->portCombo);
+    const QString prev = preferredPort.isEmpty() ? ui->portCombo->currentData().toString() : preferredPort;
+    ui->portCombo->clear();
 
     const QList<QSerialPortInfo> ports = QSerialPortInfo::availablePorts();
     int selectIdx = -1;
@@ -716,8 +394,8 @@ void MainWindow::refreshComPortList(const QString &preferredPort)
         if (isFtdi) {
             label += QStringLiteral(" [K26/FTDI]");
         }
-        const int idx = m_portCombo->count();
-        m_portCombo->addItem(label, info.portName());
+        const int idx = ui->portCombo->count();
+        ui->portCombo->addItem(label, info.portName());
         if (isFtdi && firstFtdiIdx < 0) {
             firstFtdiIdx = idx;
         }
@@ -726,12 +404,12 @@ void MainWindow::refreshComPortList(const QString &preferredPort)
         }
     }
 
-    if (m_portCombo->count() == 0) {
-        m_portCombo->addItem(QStringLiteral("(No COM port detected)"), QString());
+    if (ui->portCombo->count() == 0) {
+        ui->portCombo->addItem(QStringLiteral("(No COM port detected)"), QString());
     } else if (selectIdx >= 0) {
-        m_portCombo->setCurrentIndex(selectIdx);
+        ui->portCombo->setCurrentIndex(selectIdx);
     } else if (firstFtdiIdx >= 0) {
-        m_portCombo->setCurrentIndex(firstFtdiIdx);
+        ui->portCombo->setCurrentIndex(firstFtdiIdx);
     }
 }
 
@@ -752,8 +430,8 @@ void MainWindow::onUsbDeviceChanged()
         return;
     }
 
-    if (m_uartMonitor && m_uartMonitor->isConnected()) {
-        const QString activePort = m_uartMonitor->connectedPortName();
+    if (ui->uartMonitor && ui->uartMonitor->isConnected()) {
+        const QString activePort = ui->uartMonitor->connectedPortName();
         bool stillPresent = false;
         const QList<QSerialPortInfo> ports = QSerialPortInfo::availablePorts();
         for (const QSerialPortInfo &info : ports) {
@@ -764,20 +442,20 @@ void MainWindow::onUsbDeviceChanged()
         }
         if (!stillPresent) {
             appendLog(QStringLiteral("[USB] Cable unplugged — %1 removed, closing UART session cleanly.").arg(activePort), true);
-            m_uartMonitor->disconnectPort();
+            ui->uartMonitor->disconnectPort();
             m_connected = false;
         }
     }
 
     const JtagDriverState prevState = m_lastJtagProbe.state;
-    const QString keepPort = (m_uartMonitor && m_uartMonitor->isConnected())
-                                 ? m_uartMonitor->connectedPortName()
+    const QString keepPort = (ui->uartMonitor && ui->uartMonitor->isConnected())
+                                 ? ui->uartMonitor->connectedPortName()
                                  : QString();
     refreshComPortList(keepPort);
     probeJtagAndUpdateBanner(false);
 
     if (m_connected && m_lastJtagProbe.state != JtagDriverState::ReadyWinUsb &&
-        !(m_uartMonitor && m_uartMonitor->isConnected())) {
+        !(ui->uartMonitor && ui->uartMonitor->isConnected())) {
         m_connected = false;
     }
 
@@ -796,16 +474,16 @@ void MainWindow::probeJtagAndUpdateBanner(bool showPopupIfMissing)
 
     const bool jtagReady = (m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb);
     if (jtagReady) {
-        m_driverAlertBar->setVisible(false);
+        ui->driverAlertBar->setVisible(false);
     } else {
         if (m_lastJtagProbe.state == JtagDriverState::NeedsWinUsbDriver) {
-            m_driverAlertLabel->setText(QStringLiteral(
+            ui->driverAlertLabel->setText(QStringLiteral(
                 "JTAG driver missing — JTAG IC driver is not installed yet. Click 'Install JTAG Driver' for 1-click Interface 0 setup."));
         } else {
-            m_driverAlertLabel->setText(QStringLiteral(
+            ui->driverAlertLabel->setText(QStringLiteral(
                 "JTAG port not detected — connect K26 USB cable or click 'Install JTAG Driver' for Interface 0 setup."));
         }
-        m_driverAlertBar->setVisible(true);
+        ui->driverAlertBar->setVisible(true);
         if (showPopupIfMissing) {
             showMissingDriverPopup();
         }
@@ -841,7 +519,7 @@ void MainWindow::showMissingDriverPopup()
 void MainWindow::onToggleConnect()
 {
     if (m_connected) {
-        m_uartMonitor->disconnectPort();
+        ui->uartMonitor->disconnectPort();
         m_connected = false;
         updateConnectionBadge();
         updateActionButtons();
@@ -850,11 +528,11 @@ void MainWindow::onToggleConnect()
 
     probeJtagAndUpdateBanner(false);
 
-    const QString selectedPort = m_portCombo->currentData().toString();
+    const QString selectedPort = ui->portCombo->currentData().toString();
     QString uartErr;
     bool uartOk = false;
     if (!selectedPort.isEmpty()) {
-        uartOk = m_uartMonitor->connectToPort(selectedPort, m_config.uartBaudRate, &uartErr);
+        uartOk = ui->uartMonitor->connectToPort(selectedPort, m_config.uartBaudRate, &uartErr);
         if (!uartOk && !uartErr.isEmpty()) {
             appendLog(QStringLiteral("[UART] %1").arg(uartErr), true);
         }
@@ -892,9 +570,9 @@ void MainWindow::onTestJtag()
     }
 
     m_testingJtag = true;
-    m_resultBanner->setText(QStringLiteral("Testing JTAG connection & reading XCK26 IDCODE..."));
-    m_resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
-    m_drawerTabs->setCurrentIndex(1);
+    ui->resultBanner->setText(QStringLiteral("Testing JTAG connection & reading XCK26 IDCODE..."));
+    ui->resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
+    ui->drawerTabs->setCurrentIndex(1);
     updateActionButtons();
 
     FlashJobConfig job;
@@ -975,14 +653,14 @@ void MainWindow::onJtagTestFinished(bool success, const QString &idcodeHex, cons
     updateActionButtons();
 
     if (success) {
-        m_resultBanner->setText(QStringLiteral("JTAG OK — XCK26 IDCODE %1").arg(idcodeHex));
-        m_resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
+        ui->resultBanner->setText(QStringLiteral("JTAG OK — XCK26 IDCODE %1").arg(idcodeHex));
+        ui->resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
         if (m_testTclPort == 0) {
             QMessageBox::information(this, QStringLiteral("Test JTAG — PASS"), detail);
         }
     } else {
-        m_resultBanner->setText(QStringLiteral("JTAG TEST FAILED — %1").arg(detail.section(QLatin1Char('\n'), 0, 0)));
-        m_resultBanner->setStyleSheet(QStringLiteral(
+        ui->resultBanner->setText(QStringLiteral("JTAG TEST FAILED — %1").arg(detail.section(QLatin1Char('\n'), 0, 0)));
+        ui->resultBanner->setStyleSheet(QStringLiteral(
             "background: #3A1D1D; color: #FFFFFF; border: 1px solid #BE1100; border-left: 3px solid #F14C4C; "
             "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;"));
         if (m_testTclPort == 0) {
@@ -1007,45 +685,46 @@ void MainWindow::onUartConnectionChanged(bool connected, const QString &portName
 void MainWindow::updateConnectionBadge()
 {
     const bool jtagReady = (m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb);
-    const bool uartOpen = m_uartMonitor && m_uartMonitor->isConnected();
+    const bool uartOpen = ui->uartMonitor && ui->uartMonitor->isConnected();
 
-    m_connectBtn->setText(m_connected ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
-    m_connectBtn->setProperty("connected", m_connected);
-    m_connectBtn->style()->unpolish(m_connectBtn);
-    m_connectBtn->style()->polish(m_connectBtn);
+    ui->connectBtn->setText(m_connected ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
+    ui->connectBtn->setProperty("connected", m_connected);
+    ui->connectBtn->style()->unpolish(ui->connectBtn);
+    ui->connectBtn->style()->polish(ui->connectBtn);
+
     const bool portSelectable = !m_connected && !m_flashing && !m_testingJtag;
-    m_portCombo->setEnabled(portSelectable);
+    ui->portCombo->setEnabled(portSelectable);
     if (m_connected) {
-        m_portCombo->setToolTip(QStringLiteral("COM port selection locked while connected — click Disconnect to change port"));
+        ui->portCombo->setToolTip(QStringLiteral("COM port selection locked while connected — click Disconnect to change port"));
     } else if (m_flashing || m_testingJtag) {
-        m_portCombo->setToolTip(QStringLiteral("COM port selection locked during active operation"));
+        ui->portCombo->setToolTip(QStringLiteral("COM port selection locked during active operation"));
     } else {
-        m_portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
+        ui->portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
     }
 
     if (m_connected && jtagReady && uartOpen) {
-        m_connStatusBadge->setText(QStringLiteral("Connected (%1) — JTAG & UART Ready")
-                                       .arg(m_uartMonitor->connectedPortName()));
-        m_connStatusBadge->setStyleSheet(QStringLiteral(
+        ui->connStatusBadge->setText(QStringLiteral("Connected (%1) — JTAG & UART Ready")
+                                         .arg(ui->uartMonitor->connectedPortName()));
+        ui->connStatusBadge->setStyleSheet(QStringLiteral(
             "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
             "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
     } else if (m_connected && jtagReady) {
-        m_connStatusBadge->setText(QStringLiteral("Connected — JTAG Ready"));
-        m_connStatusBadge->setStyleSheet(QStringLiteral(
+        ui->connStatusBadge->setText(QStringLiteral("Connected — JTAG Ready"));
+        ui->connStatusBadge->setStyleSheet(QStringLiteral(
             "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
             "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
     } else if (!jtagReady) {
         if (uartOpen) {
-            m_connStatusBadge->setText(QStringLiteral("UART Connected (%1) — JTAG Driver Missing")
-                                           .arg(m_uartMonitor->connectedPortName()));
+            ui->connStatusBadge->setText(QStringLiteral("UART Connected (%1) — JTAG Driver Missing")
+                                             .arg(ui->uartMonitor->connectedPortName()));
         } else {
-            m_connStatusBadge->setText(QStringLiteral("JTAG Driver Missing / Not Detected"));
+            ui->connStatusBadge->setText(QStringLiteral("JTAG Driver Missing / Not Detected"));
         }
-        m_connStatusBadge->setStyleSheet(QStringLiteral(
+        ui->connStatusBadge->setStyleSheet(QStringLiteral(
             "background: #3A1D1D; color: #FFADA3; border: 1px solid #BE1100; border-radius: 3px; font-weight: 600;"));
     } else {
-        m_connStatusBadge->setText(QStringLiteral("JTAG Ready — Click Connect"));
-        m_connStatusBadge->setStyleSheet(QStringLiteral(
+        ui->connStatusBadge->setText(QStringLiteral("JTAG Ready — Click Connect"));
+        ui->connStatusBadge->setStyleSheet(QStringLiteral(
             "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
             "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
     }
@@ -1055,8 +734,8 @@ void MainWindow::onOpenDriverSetup()
 {
     DriverSetupDialog dlg(m_config.ftdi.expectedPid(), this);
     dlg.exec();
-    const QString keepPort = (m_uartMonitor && m_uartMonitor->isConnected())
-                                 ? m_uartMonitor->connectedPortName()
+    const QString keepPort = (ui->uartMonitor && ui->uartMonitor->isConnected())
+                                 ? ui->uartMonitor->connectedPortName()
                                  : QString();
     refreshComPortList(keepPort);
     probeJtagAndUpdateBanner(false);
@@ -1152,8 +831,6 @@ void MainWindow::onOpenUserGuide()
     dlg.setStyleSheet(styleSheet());
     auto *lay = new QVBoxLayout(&dlg);
     auto *viewer = new QTextBrowser(&dlg);
-    viewer->setStyleSheet(QStringLiteral(
-        "QTextBrowser { background-color: #1E1E1E; color: #D4D4D4; border: 1px solid #3E3E42; padding: 10px; }"));
 
     QFile f(AppPaths::userGuidePath());
     if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -1162,7 +839,7 @@ void MainWindow::onOpenUserGuide()
         viewer->setMarkdown(QStringLiteral(
             "# K26 SOM QSPI Flasher — Quick Start\n\n"
             "1. Connect USB cable from PC to K26 carrier board / KV260 kit and power on (USB hot-plug auto-refreshes ports).\n"
-            "2. Select the board COM port at the top and click **Connect**.\n"
+            "2. Click the **Port (COM / JTAG)** dropdown (auto-refreshes when opened), choose the board COM port, and click **Connect**.\n"
             "3. First time only: if warned that the JTAG IC driver is missing, click **Install JTAG Driver** for 1-click Interface 0 setup.\n"
             "4. Select the `.flash` firmware package (check **Modified** date & **MD5**), then click **Start Flash** (flashes to QSPI offset `0x200000`).\n"
             "5. Optional diagnostics in **Tools**: **Test JTAG**, **Verify Flash Only**, **Erase QSPI Flash...**, and **Open Flash Logs Folder...**.\n"));
@@ -1215,22 +892,22 @@ void MainWindow::updatePackageDisplay()
         const QString statusHtml = QStringLiteral(
             "<span style='color:#3794FF;'>&#10004;</span> "
             "<span style='color:#FFFFFF;'>%1</span>").arg(labelText);
-        m_pkgStatusBadge->setText(statusHtml);
-        m_pkgStatusBadge->setStyleSheet(QStringLiteral(
+        ui->pkgStatusBadge->setText(statusHtml);
+        ui->pkgStatusBadge->setStyleSheet(QStringLiteral(
             "background: transparent; color: #FFFFFF; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; font-weight: 500;"));
 
         const QString modStr = m_flashPkg.lastModified.isValid()
             ? m_flashPkg.lastModified.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
             : QStringLiteral("Unknown");
-        m_pkgMetaLabel->setText(QStringLiteral("Size: %1   |   Modified: %2   |   MD5: %3")
-                                    .arg(formatHumanBytes(m_flashPkg.packageSizeBytes),
-                                         modStr,
-                                         m_flashPkg.md5Hex));
+        ui->pkgMetaLabel->setText(QStringLiteral("Size: %1   |   Modified: %2   |   MD5: %3")
+                                      .arg(formatHumanBytes(m_flashPkg.packageSizeBytes),
+                                           modStr,
+                                           m_flashPkg.md5Hex));
     } else {
-        m_pkgStatusBadge->setText(QStringLiteral("No valid .flash package selected"));
-        m_pkgStatusBadge->setStyleSheet(QStringLiteral(
+        ui->pkgStatusBadge->setText(QStringLiteral("No valid .flash package selected"));
+        ui->pkgStatusBadge->setStyleSheet(QStringLiteral(
             "background: transparent; color: #A6A6A6; font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; font-weight: 500;"));
-        m_pkgMetaLabel->setText(QStringLiteral("Size: —   |   Modified: —   |   MD5: —"));
+        ui->pkgMetaLabel->setText(QStringLiteral("Size: —   |   Modified: —   |   MD5: —"));
     }
 }
 
@@ -1241,25 +918,25 @@ void MainWindow::updateActionButtons()
                        QFileInfo::exists(m_config.ftdi.customCfgPath);
     const bool pkgReady = m_flashPkg.isReadyToFlash();
 
-    m_startBtn->setEnabled(!busy && pkgReady && cfgOk);
-    m_abortBtn->setEnabled(m_flashing);
+    ui->startBtn->setEnabled(!busy && pkgReady && cfgOk);
+    ui->abortBtn->setEnabled(m_flashing);
 
-    m_browsePkgBtn->setEnabled(!busy);
-    m_connectBtn->setEnabled(!busy);
-    m_testJtagBtn->setEnabled(!busy && cfgOk);
-    m_portCombo->setEnabled(!m_connected && !busy);
+    ui->browsePkgBtn->setEnabled(!busy);
+    ui->connectBtn->setEnabled(!busy);
+    ui->testJtagBtn->setEnabled(!busy && cfgOk);
+    ui->portCombo->setEnabled(!m_connected && !busy);
     if (m_connected) {
-        m_portCombo->setToolTip(QStringLiteral("COM port selection locked while connected — click Disconnect to change port"));
+        ui->portCombo->setToolTip(QStringLiteral("COM port selection locked while connected — click Disconnect to change port"));
     } else if (busy) {
-        m_portCombo->setToolTip(QStringLiteral("COM port selection locked during active operation"));
+        ui->portCombo->setToolTip(QStringLiteral("COM port selection locked during active operation"));
     } else {
-        m_portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
+        ui->portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
     }
-    m_installDriverBtn->setEnabled(!busy);
+    ui->driverBtn->setEnabled(!busy);
 
-    if (m_testJtagAct)   m_testJtagAct->setEnabled(!busy && cfgOk);
-    if (m_verifyOnlyAct) m_verifyOnlyAct->setEnabled(!busy && pkgReady && cfgOk);
-    if (m_eraseOnlyAct)  m_eraseOnlyAct->setEnabled(!busy && pkgReady && cfgOk);
+    ui->actionTestJtag->setEnabled(!busy && cfgOk);
+    ui->actionVerifyOnly->setEnabled(!busy && pkgReady && cfgOk);
+    ui->actionEraseOnly->setEnabled(!busy && pkgReady && cfgOk);
 }
 
 void MainWindow::onStartFlash()
@@ -1283,10 +960,10 @@ void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLeng
         }
     }
 
-    if (!m_uartMonitor->isConnected()) {
-        const QString port = m_portCombo->currentData().toString();
+    if (!ui->uartMonitor->isConnected()) {
+        const QString port = ui->portCombo->currentData().toString();
         if (!port.isEmpty()) {
-            if (m_uartMonitor->connectToPort(port, m_config.uartBaudRate, nullptr)) {
+            if (ui->uartMonitor->connectToPort(port, m_config.uartBaudRate, nullptr)) {
                 m_connected = true;
                 updateConnectionBadge();
             }
@@ -1300,10 +977,10 @@ void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLeng
     saveSettings();
     m_flashing = true;
     m_activeOpMode = mode;
-    m_checklist->resetAll();
-    m_progressBar->setValue(0);
-    m_phaseLabel->setText(QStringLiteral("Starting..."));
-    m_metricsLabel->clear();
+    ui->checklist->resetAll();
+    ui->progressBar->setValue(0);
+    ui->phaseLabel->setText(QStringLiteral("Starting..."));
+    ui->metricsLabel->clear();
 
     QString opBanner;
     if (mode == FlashOperationMode::VerifyOnly) {
@@ -1313,9 +990,9 @@ void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLeng
     } else {
         opBanner = QStringLiteral("FLASHING IN PROGRESS (OFFSET 0x200000) — Do not unplug USB or power off board");
     }
-    m_resultBanner->setText(opBanner);
-    m_resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
-    m_drawerTabs->setCurrentIndex(1);
+    ui->resultBanner->setText(opBanner);
+    ui->resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
+    ui->drawerTabs->setCurrentIndex(1);
     updateActionButtons();
 
     FlashJobConfig job;
@@ -1350,21 +1027,21 @@ void MainWindow::onAbortFlash()
     if (!m_flashing) {
         return;
     }
-    m_abortBtn->setEnabled(false);
-    m_phaseLabel->setText(QStringLiteral("Aborting..."));
+    ui->abortBtn->setEnabled(false);
+    ui->phaseLabel->setText(QStringLiteral("Aborting..."));
     appendLog(QStringLiteral("[WARN] Abort requested by operator..."), true);
     m_controller->requestAbort();
 }
 
 void MainWindow::onStepUpdated(int stepIndex, int statusInt, const QString &detail)
 {
-    m_checklist->updateStep(stepIndex, static_cast<StepStatus>(statusInt), detail);
+    ui->checklist->updateStep(stepIndex, static_cast<StepStatus>(statusInt), detail);
 }
 
 void MainWindow::onProgressUpdated(int percent, const QString &phaseText, double speedKBps, int etaSec)
 {
-    m_progressBar->setValue(qBound(0, percent, 100));
-    m_phaseLabel->setText(phaseText);
+    ui->progressBar->setValue(qBound(0, percent, 100));
+    ui->phaseLabel->setText(phaseText);
 
     QStringList metrics;
     if (speedKBps > 0.5) {
@@ -1373,7 +1050,7 @@ void MainWindow::onProgressUpdated(int percent, const QString &phaseText, double
     if (etaSec > 0) {
         metrics << QStringLiteral("ETA: %1 s").arg(etaSec);
     }
-    m_metricsLabel->setText(metrics.join(QStringLiteral("   |   ")));
+    ui->metricsLabel->setText(metrics.join(QStringLiteral("   |   ")));
 }
 
 void MainWindow::onLogMessage(const QString &msg, bool isError)
@@ -1401,12 +1078,12 @@ void MainWindow::onFlashFinished(bool success, const QString &summary)
     updateActionButtons();
 
     if (success) {
-        m_resultBanner->setText(QStringLiteral("PASS — %1").arg(summary));
-        m_resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
+        ui->resultBanner->setText(QStringLiteral("PASS — %1").arg(summary));
+        ui->resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
         appendLog(summary, false);
 
         if (m_activeOpMode == FlashOperationMode::FullFlash) {
-            m_drawerTabs->setCurrentIndex(0);
+            ui->drawerTabs->setCurrentIndex(0);
         }
     } else {
         const QString hint = FlashController::formatFriendlyErrorHint(summary);
@@ -1414,8 +1091,8 @@ void MainWindow::onFlashFinished(bool success, const QString &summary)
         if (!hint.isEmpty()) {
             bannerText += QStringLiteral("\n") + hint;
         }
-        m_resultBanner->setText(bannerText);
-        m_resultBanner->setStyleSheet(QStringLiteral(
+        ui->resultBanner->setText(bannerText);
+        ui->resultBanner->setStyleSheet(QStringLiteral(
             "background: #3A1D1D; color: #FFFFFF; border: 1px solid #BE1100; border-left: 3px solid #F14C4C; "
             "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;"));
         appendLog(QStringLiteral("FAILED: %1").arg(summary), true);
@@ -1429,12 +1106,12 @@ void MainWindow::appendLog(const QString &text, bool isError)
                         text.startsWith(QLatin1String("[ERROR]")) ||
                         text.startsWith(QLatin1String("[ERR]"));
     const QString prefix = (isError && !hasTag) ? QStringLiteral("[ERR] ") : QString();
-    m_flashLog->appendPlainText(QStringLiteral("[%1] %2%3").arg(stamp, prefix, text));
+    ui->flashLog->appendPlainText(QStringLiteral("[%1] %2%3").arg(stamp, prefix, text));
 }
 
 void MainWindow::onCopyFlashLog()
 {
-    QApplication::clipboard()->setText(m_flashLog->toPlainText());
+    QApplication::clipboard()->setText(ui->flashLog->toPlainText());
 }
 
 void MainWindow::onSaveFlashLog()
@@ -1457,5 +1134,5 @@ void MainWindow::onSaveFlashLog()
         QMessageBox::warning(this, QStringLiteral("Save Failed"), f.errorString());
         return;
     }
-    f.write(m_flashLog->toPlainText().toUtf8());
+    f.write(ui->flashLog->toPlainText().toUtf8());
 }

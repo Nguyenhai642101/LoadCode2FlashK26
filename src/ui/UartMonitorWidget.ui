@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>UartMonitorWidget</class>
+ <widget class="QWidget" name="UartMonitorWidget">
+  <property name="styleSheet">
+   <string notr="true">UartMonitorWidget { background-color: #1E1E1E; }</string>
+  </property>
+  <layout class="QVBoxLayout" name="rootLayout" stretch="0,1,0">
+   <property name="spacing">
+    <number>6</number>
+   </property>
+   <property name="leftMargin">
+    <number>8</number>
+   </property>
+   <property name="topMargin">
+    <number>8</number>
+   </property>
+   <property name="rightMargin">
+    <number>8</number>
+   </property>
+   <property name="bottomMargin">
+    <number>8</number>
+   </property>
+   <item>
+    <layout class="QHBoxLayout" name="toolbarLayout">
+     <property name="spacing">
+      <number>8</number>
+     </property>
+     <item>
+      <widget class="QLabel" name="statusLabel">
+       <property name="styleSheet">
+        <string notr="true">background: transparent; color: #A6A6A6; font-weight: 500;</string>
+       </property>
+       <property name="text">
+        <string>UART Console: Not Connected (select port &amp; click Connect above)</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <spacer name="toolbarSpacer">
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>40</width>
+         <height>20</height>
+        </size>
+       </property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="clearBtn">
+       <property name="text">
+        <string>Clear</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="saveBtn">
+       <property name="text">
+        <string>Save Log...</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QPlainTextEdit" name="consoleEdit">
+     <property name="styleSheet">
+      <string notr="true">QPlainTextEdit { background-color: #181818; color: #CCCCCC; border: 1px solid #3E3E42; border-radius: 3px; font-family: 'Consolas', 'Courier New', monospace; font-size: 12px; selection-background-color: #264F78; selection-color: #FFFFFF; }</string>
+     </property>
+     <property name="readOnly">
+      <bool>true</bool>
+     </property>
+     <property name="maximumBlockCount">
+      <number>10000</number>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="txLayout" stretch="1,0">
+     <property name="spacing">
+      <number>6</number>
+     </property>
+     <item>
+      <widget class="QLineEdit" name="txEdit">
+       <property name="styleSheet">
+        <string notr="true">QLineEdit { font-family: 'Consolas', 'Courier New', monospace; font-size: 12px; }</string>
+       </property>
+       <property name="placeholderText">
+        <string>Type command and press Enter to send to board UART console...</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="sendBtn">
+       <property name="text">
+        <string>Send</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

@@ -21,7 +21,8 @@ Standalone Windows 10/11 (x64) desktop programmer (**C++17 + Qt 6 Widgets**, VS 
 - **Zero-Leak Temp Lifecycle:** Default team key is compile-time obfuscated (never plaintext in `K26Flasher.exe`) and wiped with `SecureZeroMemory`. Decrypted temp files live only inside an isolated `QTemporaryDir` during active operations and are zero-overwritten & deleted immediately on completion, abort, invalid file, or exit.
 
 ### Operator Safety, Diagnostics & Production Logging
-- **VS Code Dark+ UI:** Unified top `Port (COM / JTAG)` bar that auto-opens the integrated **UART Console** (`115200 8N1`), auto-detects FT4232H (`0403:6011`) / FT2232H (`0403:6010`), and warns clearly if the JTAG IC driver is missing.
+- **VS Code Dark+ UI (Qt Designer `.ui` + `theme.qss`):** Visual Qt Creator forms (`MainWindow.ui`, `UartMonitorWidget.ui`, `DriverSetupDialog.ui`) paired with a single centralized stylesheet (`src/resources/theme.qss`) using authentic VS Code Windows typography (`Segoe UI` + `Consolas`) and WCAG AAA contrast (`#9CDCFE` completed statuses, `#E2C08D` animated running indicator).
+- **Streamlined Connection Bar:** Unified `Port (COM / JTAG)` dropdown automatically refreshes available COM ports and JTAG driver status whenever opened while disconnected (no manual Refresh button), auto-opens the integrated **UART Console** (`115200 8N1`), and locks the COM selector once JTAG is connected (unlocks on **Disconnect**).
 - **USB Hot-Plug (`WM_DEVICECHANGE`):** Auto-refreshes COM ports and JTAG driver status on USB plug/unplug and cleanly disconnects UART if a cable is unplugged.
 - **Safe 1-Click JTAG Driver Installer (Interface 0 Only):** Bundles standalone `wdi-simple.exe` (`348 KB`, Windows 10/11 Inbox WinUSB) strictly locked to `--type 0 --vid 0x0403 --pid <6011|6010> --iid 0` so UART COM ports (Interface 1/2/3) are never altered. Official Zadig remains available as manual fallback.
 - **Single Instance Lock:** Win32 Named Mutex + `QLocalServer` IPC prevents opening a 2nd window (avoiding COM/JTAG conflicts) and brings the existing window to the front.
@@ -30,7 +31,7 @@ Standalone Windows 10/11 (x64) desktop programmer (**C++17 + Qt 6 Widgets**, VS 
   - **Verify Flash Only (CRC32):** Verifies QSPI offset `0x200000` read-only without erasing/writing.
   - **Erase QSPI Flash...:** Erases QSPI from offset `0x200000` to `0xFF` (with confirmation dialog).
   - **Advanced JTAG / UART Settings...:** Sorted ascending JTAG clock (`1 / 2 / 5 / 10 MHz`), UART baud (`9600 .. 921600`), and adapter presets.
-- **Daily CSV Production Logs:** Auto-appends PASS/FAIL records to `%APPDATA%\K26Flasher\logs\flash_history_YYYY-MM-DD.csv` with quick **Open Logs Folder** access.
+- **Daily CSV Production Logs & `.txt` Log Export:** Auto-appends PASS/FAIL records to `%APPDATA%\K26Flasher\logs\flash_history_YYYY-MM-DD.csv` with quick **Open Logs Folder** access; both **UART Console** and **Flash Log** export cleanly to `.txt` files.
 - **Actionable Error Hints:** Translates low-level JTAG/QSPI errors into clear operator remediation steps.
 
 ---
@@ -45,10 +46,10 @@ Standalone Windows 10/11 (x64) desktop programmer (**C++17 + Qt 6 Widgets**, VS 
 | `README.md` | Project overview, build guide, and team documentation |
 | `AGENTS.md` | Technical onboarding & invariant handbook for AI coding agents |
 | `.gitignore` | Excludes `.tools/`, `build/`, `staging/`, `dist/`, IDE files, logs, and firmware blobs |
-| `src/` | C++17 / Qt 6 application source (`core/`, `ui/`, `resources/`, `main.cpp`) |
+| `src/` | C++17 / Qt 6 application source (`core/`, `ui/` with Qt Designer `.ui` forms, `resources/` with `theme.qss`, `main.cpp`) |
 | `target_flasher/` | Bare-metal AArch64 ZynqMP GQSPI flasher (`src/`, `linker.ld`, `Makefile`, prebuilt 10.7 KB `bin/k26_qspi_flasher.elf`) |
 | `openocd/` | OpenOCD FT4232H/FT2232H interface configs, `target_k26_zynqmp.cfg`, and `k26_procs.tcl` |
-| `tests/` | 6 automated Qt Test / CTest suites (43 test cases) |
+| `tests/` | 6 automated Qt Test / CTest suites (45 test cases) |
 | `scripts/` | Build, toolchain bootstrap, packaging, and R&D `.flash` pack/unpack scripts |
 | `installer/` | Inno Setup installer definition (`K26Flasher.iss`) |
 | `docs/` | Operator quick-start guide (`USER_GUIDE.md`, bundled into installer) & R&D Qt6/`.flash` guide (`DEV_QT6_AND_PACKAGING_GUIDE.md`, excluded from installer) |
@@ -106,7 +107,7 @@ powershell -ExecutionPolicy Bypass -File scripts\unpack_flash.ps1 `
 
 ---
 
-## Automated Test Suites (6/6 CTest — 43 Cases)
+## Automated Test Suites (6/6 CTest — 45 Cases)
 
 | Suite | File | Scope |
 |---|---|---|
@@ -114,7 +115,7 @@ powershell -ExecutionPolicy Bypass -File scripts\unpack_flash.ps1 `
 | `FirmwareValidatorTest` | `tests/test_firmware_validator.cpp` | IEEE CRC32, streaming file CRC32, folder scan, ELF64 AArch64 header validation |
 | `OpenOcdClientTest` | `tests/test_openocd_client.cpp` | Ephemeral local port, `\x1a` Tcl framing, unsigned 32-bit R/W, `ERR:` propagation, instant abort |
 | `FlashControllerTest` | `tests/test_flash_controller.cpp` | Full 8-step flash at `0x200000` (DDR & OCM), `0x0..0x1FFFFF` preservation, 2x RAM CRC retry, `Test JTAG`, Verify-Only, Erase-Only, `.flash` E2E + temp wipe, CSV logger, `SleepPreventGuard`, `wdi-simple` `--iid 0`, friendly hints |
-| `UiComponentsTest` | `tests/test_ui_components.cpp` | UART ANSI/NUL sanitizer, `StepChecklistWidget` labels & bounds, `zadig.ini`, `DriverSetupDialog`, `.flash`-only `MainWindow`, wrong-key rejection, optional live visual E2E walkthrough |
+| `UiComponentsTest` | `tests/test_ui_components.cpp` | UART ANSI/NUL sanitizer, `StepChecklistWidget` colors/animation/bounds, `zadig.ini`, `DriverSetupDialog`, `.flash`-only `MainWindow`, VS Code font/theme consistency, dropdown auto-refresh & JTAG COM lock, optional live visual E2E walkthrough |
 | `FlashPackageTest` | `tests/test_flash_package.cpp` | Obfuscated key & `secureZero`, AES-256-GCM tamper/wrong-key checks, pack→inspect→wipe, PowerShell `pack_flash.ps1`/`unpack_flash.ps1` cross-compat, `SingleInstanceGuard` lock & activation IPC |
 
 ---

@@ -89,11 +89,24 @@ Nếu bạn đã chạy `scripts\setup_devtools.ps1`, mở **Edit → Preference
 3. Trong mục **Projects → Build & Run → Build Steps**, đảm bảo `CMAKE_BUILD_TYPE` là `Release` (hoặc `Debug` khi cần đặt breakpoint).
 4. Bấm **Build (`Ctrl + B`)** để biên dịch 3 target chính:
    - `k26flasher_core` (thư viện tĩnh chứa lõi validate, `.flash`, OpenOCD client, state machine nạp, driver helper, logger)
-   - `k26flasher_ui` (thư viện tĩnh chứa `MainWindow`, `UartMonitorWidget`, `StepChecklistWidget`, `DriverSetupDialog`)
+   - `k26flasher_ui` (thư viện tĩnh chứa giao diện Qt Designer `MainWindow.ui`, `UartMonitorWidget.ui`, `DriverSetupDialog.ui`, các custom widget `PortComboBox`, `StepChecklistWidget`, và theme `src/resources/theme.qss` qua `ui_theme.qrc`)
    - `K26Flasher` (file chạy GUI `K26Flasher.exe` có nhúng sẵn `target_flasher/bin/k26_qspi_flasher.elf` và `app.ico` qua `src/resources/resources.qrc`)
-5. **Lưu ý khi bấm Run (`Ctrl + R`) ngay từ Qt Creator:**
-   - Để dùng được các tính năng gọi OpenOCD (`Test JTAG`, `START FLASH`) và cài driver (`Install JTAG Driver`), cần chạy sẵn `scripts\setup_devtools.ps1` và `scripts\build_wdi_simple.ps1` ít nhất 1 lần. Lớp `AppPaths` trong `src/core/FtdiProfile.cpp` tự động tìm `.tools\openocd` và `.tools\wdi-simple` khi chạy từ thư mục `build\`.
-   - Nếu sửa mã nguồn bare-metal trong `target_flasher/src/*`, hãy chạy trước `powershell -ExecutionPolicy Bypass -File scripts\build_flasher.ps1` để cập nhật `target_flasher\bin\k26_qspi_flasher.elf`, rồi Build lại trong Qt Creator để `AUTOMOC/AUTORCC` nhúng bản ELF mới vào `K26Flasher.exe`.
+5. **Chỉnh sửa giao diện trực quan bằng Qt Designer (kéo-thả trong Qt Creator):**
+   - Double-click trực tiếp vào các file form `.ui` trong cây project của Qt Creator để kéo-thả layout, đổi kích thước (`minimumSize`, `margin`, `spacing`), đổi chữ hiển thị mà **không cần sửa code C++**:
+     - `src/ui/MainWindow.ui` — Cửa sổ chính (Menu bar, thanh kết nối `Port (COM / JTAG)`, khung `.flash`, tiến trình nạp, tab `UART Console` / `Flash Log`)
+     - `src/ui/UartMonitorWidget.ui` — Khung terminal UART Console (thanh trạng thái, console, ô nhập lệnh TX, nút `Save Log...` xuất `.txt`)
+     - `src/ui/DriverSetupDialog.ui` — Hộp thoại cài driver JTAG Interface 0 (1-click & Zadig)
+   - Các widget tùy biến được nhúng sẵn vào `MainWindow.ui` bằng cơ chế **Promoted Widget** chuẩn của Qt Designer:
+     | Class trong `.ui` | Lớp gốc Qt | Header | Vai trò |
+     |---|---|---|---|
+     | `PortComboBox` | `QComboBox` | `ui/PortComboBox.h` | Dropdown tự động refresh danh sách cổng COM/JTAG khi mở ở trạng thái chưa kết nối (không cần nút Refresh) và tự khóa khi đã kết nối JTAG |
+     | `StepChecklistWidget` | `QWidget` | `ui/StepChecklistWidget.h` | Checklist 8 bước nạp có dấu chấm động (`QTimer`) và màu trạng thái VS Code Dark+ |
+     | `UartMonitorWidget` | `QWidget` | `ui/UartMonitorWidget.h` | Tab UART Console tích hợp (chỉnh layout trong `UartMonitorWidget.ui`) |
+   - **Đổi màu sắc, font chữ, bo góc, padding:** Mở duy nhất file **`src/resources/theme.qss`** (nhúng qua `src/resources/ui_theme.qrc` và nạp bởi `src/ui/ThemeLoader.h`).
+   - **Lưu ý quan trọng khi sửa `.ui`:** Giữ nguyên thuộc tính `objectName` của các nút/ô nhập (ví dụ `portCombo`, `connectBtn`, `startBtn`, `abortBtn`, `resultBanner`, `flashLog`) vì logic C++ kết nối signal/slot theo tên đó (`ui->startBtn`, ...).
+6. **Lưu ý khi bấm Run (`Ctrl + R`) ngay từ Qt Creator:**
+   - Để dùng được các tính năng gọi OpenOCD (`Test JTAG`, `Start Flash`) và cài driver (`Install JTAG Driver`), cần chạy sẵn `scripts\setup_devtools.ps1` và `scripts\build_wdi_simple.ps1` ít nhất 1 lần. Lớp `AppPaths` trong `src/core/FtdiProfile.cpp` tự động tìm `.tools\openocd` và `.tools\wdi-simple` khi chạy từ thư mục `build\`.
+   - Nếu sửa mã nguồn bare-metal trong `target_flasher/src/*`, hãy chạy trước `powershell -ExecutionPolicy Bypass -File scripts\build_flasher.ps1` để cập nhật `target_flasher\bin\k26_qspi_flasher.elf`, rồi Build lại trong Qt Creator để `AUTOMOC/AUTOUIC/AUTORCC` nhúng bản ELF mới vào `K26Flasher.exe`.
 
 ---
 
@@ -104,10 +117,10 @@ Trong trường hợp thành viên mới muốn tạo 1 project Qt 6 mới hoàn
 1. Mở Qt Creator → **File → New Project...** → **Application (Qt)** → **Qt Widgets Application** → **Choose...**.
 2. **Project Location:** Đặt tên project (ví dụ `K26Flasher`) và chọn đường dẫn không chứa dấu tiếng Việt / khoảng trắng.
 3. **Build System:** Chọn **`CMake`** (không chọn `qmake` hay `Qbs`).
-4. **Class Information:** Tạo lớp cửa sổ chính kế thừa `QMainWindow` (có thể bỏ tick *Generate form* `.ui` vì dự án dựng layout hoàn toàn bằng C++ để kiểm soát chặt theme VS Code Dark+ và dễ review diff trên Git).
+4. **Class Information:** Tạo lớp cửa sổ chính kế thừa `QMainWindow` và **tick chọn *Generate form* (`.ui`)** để chỉnh sửa bố cục kéo-thả trực quan bằng Qt Designer.
 5. **Kit Selection:** Chọn **`Desktop Qt 6.8.x MinGW 64-bit`**.
 6. **Cấu hình `CMakeLists.txt` theo chuẩn dự án:**
-   - Bật chuẩn C++17, `CMAKE_AUTOMOC ON`, `CMAKE_AUTORCC ON`.
+   - Bật chuẩn C++17, `CMAKE_AUTOMOC ON`, **`CMAKE_AUTOUIC ON`** (tự biên dịch các file `.ui` bằng `uic.exe`), và `CMAKE_AUTORCC ON`.
    - Khai báo đúng các module Qt 6 cần thiết (tránh kéo thừa module nặng làm vượt ngân sách `< 100 MB`):
      ```cmake
      cmake_minimum_required(VERSION 3.21)
@@ -117,16 +130,34 @@ Trong trường hợp thành viên mới muốn tạo 1 project Qt 6 mới hoàn
      set(CMAKE_CXX_STANDARD 17)
      set(CMAKE_CXX_STANDARD_REQUIRED ON)
      set(CMAKE_AUTOMOC ON)
+     set(CMAKE_AUTOUIC ON)
      set(CMAKE_AUTORCC ON)
 
      find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network SerialPort)
      find_package(Qt6 QUIET COMPONENTS Test)
      ```
-   - Tách mã nguồn thành thư viện tĩnh `core` + `ui` rồi link vào executable `WIN32` (không bật cửa sổ console đen khi chạy GUI) và link các thư viện Win32 gốc:
+   - Tách mã nguồn thành thư viện tĩnh `core` + `ui` (liệt kê các file `.ui` và `src/resources/ui_theme.qrc` vào `k26flasher_ui`), link vào executable `WIN32` (không bật cửa sổ console đen khi chạy GUI) và link các thư viện Win32 gốc:
      ```cmake
      if (WIN32)
          target_link_libraries(k26flasher_core PUBLIC setupapi shell32 bcrypt)
      endif()
+
+     add_library(k26flasher_ui STATIC
+         src/ui/PortComboBox.h
+         src/ui/ThemeLoader.h
+         src/ui/StepChecklistWidget.h
+         src/ui/StepChecklistWidget.cpp
+         src/ui/UartMonitorWidget.h
+         src/ui/UartMonitorWidget.cpp
+         src/ui/UartMonitorWidget.ui
+         src/ui/DriverSetupDialog.h
+         src/ui/DriverSetupDialog.cpp
+         src/ui/DriverSetupDialog.ui
+         src/ui/MainWindow.h
+         src/ui/MainWindow.cpp
+         src/ui/MainWindow.ui
+         src/resources/ui_theme.qrc
+     )
 
      add_executable(K26Flasher WIN32 src/main.cpp src/resources/resources.qrc src/resources/app.rc)
      target_link_libraries(K26Flasher PRIVATE k26flasher_ui)
@@ -136,7 +167,7 @@ Trong trường hợp thành viên mới muốn tạo 1 project Qt 6 mới hoàn
          target_link_options(K26Flasher PRIVATE $<$<CONFIG:Release>:-s>)
      endif()
      ```
-   - Khai báo file tài nguyên `src/resources/resources.qrc` để nhúng trực tiếp icon và `target_flasher/bin/k26_qspi_flasher.elf` vào trong `K26Flasher.exe` (xem mẫu thực tế tại `src/resources/resources.qrc`).
+   - Khai báo `src/resources/ui_theme.qrc` (chứa `theme.qss`, khởi tạo qua `Q_INIT_RESOURCE(ui_theme)` trong `ThemeLoader.h` khi link thư viện tĩnh) và `src/resources/resources.qrc` để nhúng trực tiếp icon và `target_flasher/bin/k26_qspi_flasher.elf` vào trong `K26Flasher.exe`.
    - Bật `enable_testing()` và `add_subdirectory(tests)` để viết các test case `Qt6::Test` chạy qua `ctest`.
 
 ---

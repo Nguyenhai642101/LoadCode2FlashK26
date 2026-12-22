@@ -28,7 +28,7 @@ If the app displays a red alert **"JTAG driver missing / JTAG port not detected"
 2. Click **1-Click Install JTAG Driver (Interface 0)** and allow Windows administrator access.
    - Installs Windows Inbox **WinUSB** strictly to **Interface 0 (`VID_0403&PID_6011/6010&MI_00`)**.
    - **Safe by design:** UART COM ports (Interface 1, 2, 3) are never modified.
-3. Wait until the status banner turns green (**READY**), then close the dialog.
+3. Wait until the status banner shows **READY**, then close the dialog.
 
 > **Manual Fallback (Zadig):** Only needed for non-standard carrier boards. Click **Manual (Zadig)...**, select **Interface 0 ONLY**, confirm **WinUSB**, and click **Replace Driver**.
 
@@ -43,8 +43,9 @@ If the app displays a red alert **"JTAG driver missing / JTAG port not detected"
 1. Click **Start Flash** (do not unplug USB or turn off power while flashing).
    - Programs QSPI Flash starting at offset **`0x00200000`**.
    - Automatically prevents Windows sleep during flashing, unlocks QSPI Block Protection before erasing/writing, and retries chunks automatically if JTAG noise occurs.
-2. Watch the progress bar and 8-step checklist until the green **PASS** banner appears.
+2. Watch the progress bar and 8-step checklist until the **PASS** banner appears.
 3. The app automatically switches to the **UART Console** tab so you can immediately see the K26 SOM booting from QSPI flash.
+   - You can click **Save Log...** in either **UART Console** or **Flash Log** to export the console output as a `.txt` file.
 
 ---
 
