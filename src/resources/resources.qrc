@@ -1,0 +1,8 @@
+<RCC>
+    <qresource prefix="/firmware">
+        <file alias="k26_qspi_flasher.elf">../../target_flasher/bin/k26_qspi_flasher.elf</file>
+    </qresource>
+    <qresource prefix="/icons">
+        <file alias="app.ico">app.ico</file>
+    </qresource>
+</RCC>

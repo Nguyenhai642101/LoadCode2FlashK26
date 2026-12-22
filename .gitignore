@@ -1,0 +1,41 @@
+# Local portable toolchains (Qt, MinGW, CMake, Ninja, AArch64 GCC, OpenOCD, libwdi, Zadig, Inno Setup)
+.tools/
+
+# Build, staging, and packaged installer outputs
+build/
+staging/
+dist/
+target_flasher/build/
+
+# Logs & temporary files
+*.log
+aqtinstall.log
+*.tmp
+*.bak
+
+# Compiled binaries & raw firmware images (keep only the 10 KB embedded flasher ELF)
+*.o
+*.obj
+*.a
+*.dll
+*.exe
+*.bin
+*.elf
+*.flash
+!target_flasher/bin/k26_qspi_flasher.elf
+
+# IDEs, editors, and OS metadata
+.vscode/
+.idea/
+.vs/
+*.user
+*.user.*
+*.autosave
+*.suo
+*.sln
+*.vcxproj*
+CMakeSettings.json
+CMakeUserPresets.json
+Thumbs.db
+Desktop.ini
+.DS_Store
