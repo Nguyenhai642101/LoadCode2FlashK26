@@ -93,10 +93,13 @@ LoadCode2CPU/
    - Always keep `K26_HOST_TEST` MMIO hooks intact so `test_target_flasher_c.cpp` compiles and tests the real C drivers directly on the host.
 2. **Micron Block Protection Unlock (`target_flasher/src/qspi_nor.c`):**
    - Before erasing/writing, `qspi_nor_unlock_bp()` checks `(rdsr() & 0x7CU) != 0U`, sends `WREN (0x06)` + `WRSR (0x01, 0x00)`, polls ready, and returns `K26_ERR_BP_UNLOCK_FAIL (12)` if hardware `WP#` keeps BP bits set.
-3. **ARMv8 Startup (`target_flasher/src/start.S`):**
+3. **ARMv8 Bare-Metal Startup & Alignment (`target_flasher/src/start.S`, `Makefile`, `scripts/build_flasher.ps1`):**
    - Clean+invalidate D-cache BOTH before AND after clearing `SCTLR_ELx.{M,C,I}`, followed by `ic iallu; dsb sy; isb`.
-   - Link with `-Wl,-z,max-page-size=0x1000 -Wl,--no-warn-rwx-segments` to keep ELF `~10.7 KB` instead of `71 KB`.
-4. **OpenOCD 0.12 ZynqMP Reset Sequence (`openocd/scripts/k26_procs.tcl`):**
+   - **MUST compile with `-mstrict-align`:** Because `start.S` disables the MMU (`SCTLR_EL3.M = 0`), ARMv8 defaults all RAM accesses to `Device-nGnRnE` memory where any compiler-emitted unaligned load/store triggers a Synchronous Alignment Fault and hangs Cortex-A53. Never remove `-mstrict-align` from `scripts/build_flasher.ps1` or `target_flasher/Makefile` (applies to QSPI and any future eMMC bare-metal flasher).
+   - Link with `-Wl,-z,max-page-size=0x1000 -Wl,--no-warn-rwx-segments` to keep ELF `~10.8 KB` instead of `71 KB`.
+4. **OpenOCD 0.12 JimTcl Rules, KV260 FTDI Layout & ZynqMP Reset Sequence (`openocd/scripts/`):**
+   - **JimTcl `catch { ... }` Rule (CRITICAL):** NEVER place `return ...` *inside* an `if {[catch { ... } err]}` block in `openocd/scripts/k26_procs.tcl`. In OpenOCD's JimTcl, `return` inside `catch` returns status code `2` (`TCL_RETURN` != `0`), which makes `if {[catch ...]}` treat normal success as an error (`ERR: ...: OK`). Always assign `set out ...` inside `catch` and execute `return $out` / `return "OK"` **after** the `if {[catch ...]}` block!
+   - **KV260 FT4232H JTAG Buffer (`interface_kv260_ft4232h.cfg`):** MUST use `ftdi layout_init 0x0008 0x002b` (drives `ADBUS5` low as output to enable the KV260 onboard FT4232H JTAG buffer). Do not revert to `0x0088 0x008b` + `nSRST 0x0020`.
    - Force JTAG mode: clear sticky `CSU_MULTI_BOOT (0xFFCA0010) = 0`, `BOOT_MODE_USER (0xFF5E0200) = 0x0100`, RMW `CRL_APB.RESET_CTRL (0xFF5E0218) |= 0x10`.
    - Before loading `k26_qspi_flasher.elf`, halt A53 #0 cleanly and pulse `ACPU0_PWRON_RESET | APU_L2_RESET | ACPU0_RESET` (`0xFD1A0104 |= 0x501`) via `k26_park_and_halt_a53_0 1` so Cortex-A53 #0 and L1/L2 cache tags reset cleanly to EL3 while keeping FSBL's PLLs/DDR4/MIO/GQSPI alive.
    - Restore QSPI32 boot: clear sticky `CSU_MULTI_BOOT (0xFFCA0010) = 0`, `BOOT_MODE_USER = 0x2100`, RMW `RESET_CTRL |= 0x10`.
