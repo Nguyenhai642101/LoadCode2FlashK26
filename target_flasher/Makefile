@@ -3,7 +3,7 @@ CC      := $(CROSS_COMPILE)gcc
 OBJDUMP := $(CROSS_COMPILE)objdump
 SIZE    := $(CROSS_COMPILE)size
 
-CFLAGS := -mcpu=cortex-a53 -mgeneral-regs-only -ffreestanding -nostdlib \
+CFLAGS := -mcpu=cortex-a53 -mgeneral-regs-only -mstrict-align -ffreestanding -nostdlib \
           -Os -Wall -Wextra -Werror -fno-builtin -fno-stack-protector
 LDFLAGS := -T linker.ld -nostdlib -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 -Wl,--no-warn-rwx-segments
 

@@ -27,7 +27,7 @@ $OutBinDir = Join-Path $FlasherDir "bin"
 New-Item -ItemType Directory -Force -Path $BuildDir, $OutBinDir | Out-Null
 
 $CommonFlags = @(
-    "-mcpu=cortex-a53", "-mgeneral-regs-only", "-ffreestanding", "-nostdlib",
+    "-mcpu=cortex-a53", "-mgeneral-regs-only", "-mstrict-align", "-ffreestanding", "-nostdlib",
     "-Os", "-Wall", "-Wextra", "-Werror", "-fno-builtin", "-fno-stack-protector",
     "-ffunction-sections", "-fdata-sections"
 )

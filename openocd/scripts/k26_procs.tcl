@@ -15,19 +15,20 @@ set K26_OCM_BASE              0xFFFC0000
 proc k26_read32 {addr} {
     if {[catch {
         set val [uscale.axi read_memory $addr 32 1]
-        return [format "0x%08x" [expr {$val & 0xFFFFFFFF}]]
+        set out [format "0x%08x" [expr {$val & 0xFFFFFFFF}]]
     } err]} {
         return "ERR: k26_read32($addr): $err"
     }
+    return $out
 }
 
 proc k26_write32 {addr val} {
     if {[catch {
         uscale.axi write_memory $addr 32 [list [expr {$val & 0xFFFFFFFF}]]
-        return "OK"
     } err]} {
         return "ERR: k26_write32($addr): $err"
     }
+    return "OK"
 }
 
 proc _k26_raw_read32 {addr} {
@@ -61,10 +62,11 @@ proc k26_probe_jtag {} {
         catch { set csu_id [_k26_raw_read32 $K26_CSU_IDCODE] }
         set idcode [expr {$tap_id != 0 ? $tap_id : $csu_id}]
         set boot_por [_k26_raw_read32 $K26_CRL_BOOT_MODE_POR]
-        return [format "OK idcode=0x%08x csu_id=0x%08x boot_por=0x%08x" $idcode $csu_id $boot_por]
+        set out [format "OK idcode=0x%08x csu_id=0x%08x boot_por=0x%08x" $idcode $csu_id $boot_por]
     } err]} {
         return "ERR: k26_probe_jtag: $err"
     }
+    return $out
 }
 
 # Reset ONLY Cortex-A53 #0 + APU L2 cache (leaving PLLs, DDR4, MIO, GQSPI untouched) into clean EL3
@@ -129,10 +131,11 @@ proc k26_force_jtag_boot {} {
         k26_park_and_halt_a53_0 0
 
         set cur_mode [_k26_raw_read32 $K26_CRL_BOOT_MODE_USER]
-        return [format "OK 0x%08x" $cur_mode]
+        set out [format "OK 0x%08x" $cur_mode]
     } err]} {
         return "ERR: k26_force_jtag_boot: $err"
     }
+    return $out
 }
 
 # Step 3: Load user's fsbl.elf and run on Cortex-A53 #0
@@ -147,10 +150,10 @@ proc k26_load_and_run_fsbl {fsbl_path entry_addr} {
         catch { halt 2000 }
         load_image $fsbl_path 0 elf
         resume $entry_addr
-        return "OK"
     } err]} {
         return "ERR: k26_load_and_run_fsbl: $err"
     }
+    return "OK"
 }
 
 # Poll FSBL completion flag (bit 0 = XFSBL_EXEC_COMPLETED, identical to Vitis program_flash)
@@ -171,10 +174,10 @@ proc k26_load_and_run_flasher {flasher_path entry_addr mailbox_addr} {
         targets uscale.a53.0
         load_image $flasher_path 0 elf
         resume $entry_addr
-        return "OK"
     } err]} {
         return "ERR: k26_load_and_run_flasher: $err"
     }
+    return "OK"
 }
 
 # Load a binary chunk of BOOT.bin directly into staging RAM (DDR 0x02000000 or OCM) via AXI MEM-AP
@@ -182,10 +185,10 @@ proc k26_load_chunk {bin_path dst_addr} {
     if {[catch {
         targets uscale.axi
         load_image $bin_path $dst_addr bin
-        return "OK"
     } err]} {
         return "ERR: k26_load_chunk: $err"
     }
+    return "OK"
 }
 
 # Step 8: Restore QSPI32 Boot Mode (0x2100) and soft reset so board boots newly flashed BOOT.bin
@@ -201,8 +204,8 @@ proc k26_restore_qspi_boot {} {
         set rctrl [_k26_raw_read32 $K26_CRL_RESET_CTRL]
         catch { _k26_raw_write32 $K26_CRL_RESET_CTRL [expr {$rctrl | 0x00000010}] }
         sleep 150
-        return "OK"
     } err]} {
         return "ERR: k26_restore_qspi_boot: $err"
     }
+    return "OK"
 }
