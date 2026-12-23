@@ -169,6 +169,15 @@ bool deriveKeyPbkdf2Sha256(const QByteArray &passwordUtf8,
 
 } // namespace
 
+FlashTargetMedia FlashPackage::parseTargetMedia(const QString &value)
+{
+    const QString norm = value.trimmed().toLower();
+    if (norm == QLatin1String("emmc") || norm == QLatin1String("emmc18")) {
+        return FlashTargetMedia::Emmc;
+    }
+    return FlashTargetMedia::Qspi;
+}
+
 QByteArray FlashPackage::defaultTeamPassword()
 {
     QByteArray out(static_cast<int>(kObfuscatedTeamKey.size()), '\0');
@@ -474,6 +483,7 @@ void FlashPackageSession::closeAndWipe()
     m_fsblElfPath.clear();
     m_manifestVersion.clear();
     m_manifestBuildDate.clear();
+    m_targetMedia = FlashTargetMedia::Qspi;
     m_open = false;
 }
 
@@ -558,8 +568,8 @@ bool FlashPackageSession::open(const QString &flashFilePath,
     /* Immediately wipe the intermediate .tar.gz now that extraction succeeded */
     overwriteAndDeleteFile(tarGzPath);
 
-    /* Locate BOOT.bin, fsbl.elf, and optional manifest.json */
-    const FolderScanResult scan = FirmwareValidator::scanFolder(extractDir);
+    /* Locate BOOT.bin, fsbl.elf, and optional manifest.json (use 250 MB ceiling until manifest target is parsed) */
+    const FolderScanResult scan = FirmwareValidator::scanFolder(extractDir, FirmwareValidator::kMaxEmmcBootBinSizeBytes);
     if (scan.bootBinPath.isEmpty() || scan.fsblElfPath.isEmpty()) {
         closeAndWipe();
         if (outInvalidFormatOrKey) *outInvalidFormatOrKey = true;
@@ -569,6 +579,7 @@ bool FlashPackageSession::open(const QString &flashFilePath,
 
     m_bootBinPath = scan.bootBinPath;
     m_fsblElfPath = scan.fsblElfPath;
+    m_targetMedia = FlashTargetMedia::Qspi; /* Default for legacy .flash packages without "target" */
 
     const QString manifestPath = QDir(extractDir).filePath(QStringLiteral("manifest.json"));
     if (QFileInfo::exists(manifestPath)) {
@@ -579,6 +590,10 @@ bool FlashPackageSession::open(const QString &flashFilePath,
                 const QJsonObject obj = doc.object();
                 m_manifestVersion = obj.value(QStringLiteral("version")).toString().trimmed();
                 m_manifestBuildDate = obj.value(QStringLiteral("buildDate")).toString().trimmed();
+                const QString targetStr = obj.value(QStringLiteral("target")).toString().trimmed();
+                if (!targetStr.isEmpty()) {
+                    m_targetMedia = FlashPackage::parseTargetMedia(targetStr);
+                }
             }
         }
     }
@@ -621,7 +636,11 @@ FlashPackageInfo FlashPackage::inspectPackage(const QString &flashFilePath,
 
     info.manifestVersion = session.manifestVersion();
     info.manifestBuildDate = session.manifestBuildDate();
-    info.bootBin = FirmwareValidator::validateBootBin(session.bootBinPath());
+    info.targetMedia = session.targetMedia();
+    const qint64 maxBootSize = (info.targetMedia == FlashTargetMedia::Emmc)
+                                   ? FirmwareValidator::kMaxEmmcBootBinSizeBytes
+                                   : FirmwareValidator::kMaxQspiSizeBytes;
+    info.bootBin = FirmwareValidator::validateBootBin(session.bootBinPath(), maxBootSize);
     info.fsbl = FirmwareValidator::validateFsblElf(session.fsblElfPath());
 
     /* Immediately wipe & remove all temporary decrypted files before returning! */
@@ -644,9 +663,13 @@ bool FlashPackage::createPackageFromFolder(const QString &folderPath,
                                            const QString &outFlashPath,
                                            const QByteArray &passwordOverride,
                                            const QString &version,
-                                           QString *outError)
+                                           QString *outError,
+                                           FlashTargetMedia target)
 {
-    const FolderScanResult scan = FirmwareValidator::scanFolder(folderPath);
+    const qint64 maxBootSize = (target == FlashTargetMedia::Emmc)
+                                   ? FirmwareValidator::kMaxEmmcBootBinSizeBytes
+                                   : FirmwareValidator::kMaxQspiSizeBytes;
+    const FolderScanResult scan = FirmwareValidator::scanFolder(folderPath, maxBootSize);
     if (!scan.isReadyToFlash()) {
         if (outError) {
             *outError = QStringLiteral("Source folder must contain valid BOOT.bin and fsbl.elf.");
@@ -672,6 +695,7 @@ bool FlashPackage::createPackageFromFolder(const QString &folderPath,
     {
         QJsonObject manifest;
         manifest.insert(QStringLiteral("version"), version.isEmpty() ? QStringLiteral("1.0") : version);
+        manifest.insert(QStringLiteral("target"), flashTargetMediaKey(target));
         manifest.insert(QStringLiteral("buildDate"), QDateTime::currentDateTime().toString(Qt::ISODate));
         manifest.insert(QStringLiteral("bootBin"), QStringLiteral("BOOT.bin"));
         manifest.insert(QStringLiteral("fsblElf"), QStringLiteral("fsbl.elf"));

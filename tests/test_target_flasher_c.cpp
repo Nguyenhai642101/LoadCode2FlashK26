@@ -7,8 +7,11 @@
 
 #include "gqspi.h"
 #include "qspi_nor.h"
+#include "sdhci.h"
+#include "emmc.h"
 #include "crc32.h"
 #include "mailbox.h"
+#include "mailbox_emmc.h"
 #include "core/FirmwareValidator.h"
 
 namespace {
@@ -290,6 +293,305 @@ MockGqspiHardware g_hw;
 void hostWrite(uint32_t addr, uint32_t val) { g_hw.write32(addr, val); }
 uint32_t hostRead(uint32_t addr) { return g_hw.read32(addr); }
 
+/*
+ * Realistic ZynqMP SD0 (Arasan SDHCI 3.0) + JEDEC eMMC 5.1 Simulator.
+ * Emulates 16 GB eMMC (SEC_COUNT = 30,777,344), 1.8V bus power, 10-bit clock divider,
+ * 8-bit bus switch, EXT_CSD[179] PARTITION_CONFIG, CSD/USER_WP write-protect,
+ * multi-block PIO CMD25/CMD18, single-block CMD24/CMD17, and CMD35/36/38 erase.
+ */
+struct MockSdhciEmmcHardware {
+    static constexpr uint32_t kTotalSectors = 30777344U; /* ~14.7 GiB / 16 GB K26 SOM eMMC */
+    static constexpr uint32_t kStorageWindowSectors = 4096U; /* Backing store for LBA 0..4095 */
+
+    uint16_t blkSize = 0U;
+    uint16_t blkCnt = 0U;
+    uint32_t arg = 0U;
+    uint16_t xferMode = 0U;
+    uint32_t resp[4] = {0U, 0U, 0U, 0U};
+    uint8_t  hostCtrl1 = 0U;
+    uint8_t  pwrCtrl = 0U;
+    uint16_t clkCtrl = 0U;
+    uint8_t  timeoutCtrl = 0U;
+    uint8_t  swRst = 0U;
+    uint16_t normIntrSts = 0U;
+    uint16_t errIntrSts = 0U;
+    uint16_t normIntrStsEn = 0U;
+    uint16_t errIntrStsEn = 0U;
+    uint32_t capsLo = (200U << 8); /* 200 MHz SD0 base clock */
+
+    int ocrPollsLeft = 2;
+    uint8_t extCsd[512] = {0};
+    bool csdWriteProtected = false;
+    bool lockPartCfg = false;
+    bool injectCmdTimeout = false;
+    uint32_t eraseStartLba = 0U;
+    uint32_t eraseEndLba = 0U;
+    int eraseCmd38Count = 0;
+    int cmd25Count = 0;
+    int cmd18Count = 0;
+
+    QByteArray storage; /* kStorageWindowSectors * 512 */
+    std::deque<uint32_t> pioReadWords;
+    std::vector<uint32_t> pioWriteWords;
+    uint32_t pendingWriteLba = 0U;
+    uint32_t pendingWriteBlocks = 0U;
+
+    void reset()
+    {
+        blkSize = 0U; blkCnt = 0U; arg = 0U; xferMode = 0U;
+        std::memset(resp, 0, sizeof(resp));
+        hostCtrl1 = 0U; pwrCtrl = 0U; clkCtrl = 0U; timeoutCtrl = 0U; swRst = 0U;
+        normIntrSts = 0U; errIntrSts = 0U; normIntrStsEn = 0U; errIntrStsEn = 0U;
+        capsLo = (200U << 8);
+        ocrPollsLeft = 2;
+        std::memset(extCsd, 0, sizeof(extCsd));
+        extCsd[192] = 8U; /* EXT_CSD rev 1.8 (eMMC 5.1) */
+        extCsd[212] = static_cast<uint8_t>(kTotalSectors & 0xFFU);
+        extCsd[213] = static_cast<uint8_t>((kTotalSectors >> 8) & 0xFFU);
+        extCsd[214] = static_cast<uint8_t>((kTotalSectors >> 16) & 0xFFU);
+        extCsd[215] = static_cast<uint8_t>((kTotalSectors >> 24) & 0xFFU);
+        csdWriteProtected = false;
+        lockPartCfg = false;
+        injectCmdTimeout = false;
+        eraseStartLba = 0U; eraseEndLba = 0U;
+        eraseCmd38Count = 0; cmd25Count = 0; cmd18Count = 0;
+        storage = QByteArray(static_cast<int>(kStorageWindowSectors * 512U), '\x00');
+        pioReadWords.clear();
+        pioWriteWords.clear();
+        pendingWriteLba = 0U;
+        pendingWriteBlocks = 0U;
+    }
+
+    void queueReadBytes(const uint8_t *src, size_t len)
+    {
+        pioReadWords.clear();
+        for (size_t i = 0; i + 3 < len; i += 4) {
+            uint32_t w = static_cast<uint32_t>(src[i]) |
+                         (static_cast<uint32_t>(src[i + 1]) << 8) |
+                         (static_cast<uint32_t>(src[i + 2]) << 16) |
+                         (static_cast<uint32_t>(src[i + 3]) << 24);
+            pioReadWords.push_back(w);
+        }
+        normIntrSts |= SDHCI_INT_BUF_RD_RDY;
+    }
+
+    void executeCmd(uint16_t cmdReg)
+    {
+        const uint8_t idx = static_cast<uint8_t>((cmdReg >> 8) & 0x3FU);
+        std::memset(resp, 0, sizeof(resp));
+
+        if (injectCmdTimeout) {
+            errIntrSts |= SDHCI_ERR_CMD_TIMEOUT;
+            normIntrSts |= SDHCI_INT_ERR_SUMMARY;
+            return;
+        }
+
+        normIntrSts |= SDHCI_INT_CMD_COMPLETE;
+        switch (idx) {
+        case 0:
+            break;
+        case 1:
+            if (ocrPollsLeft > 0) {
+                --ocrPollsLeft;
+                resp[0] = 0x40FF8080U; /* busy=0 */
+            } else {
+                resp[0] = 0xC0FF8080U; /* ready=1, sector mode */
+            }
+            break;
+        case 2:
+            /* MID=0x13 (Micron), PNM="S0J9K8" in SDHCI R2 format (shifted right by 8 bits) */
+            resp[3] = (0x13U << 16) | 0x014EU;
+            resp[2] = (static_cast<uint32_t>('S') << 24) |
+                      (static_cast<uint32_t>('0') << 16) |
+                      (static_cast<uint32_t>('J') << 8) |
+                      static_cast<uint32_t>('9');
+            resp[1] = (static_cast<uint32_t>('K') << 24) | (static_cast<uint32_t>('8') << 16);
+            resp[0] = 0x12345678U;
+            break;
+        case 3:
+        case 7:
+        case 16:
+            resp[0] = (4U << 9) | (1U << 8); /* TRAN + READY_FOR_DATA */
+            if (idx == 7) normIntrSts |= SDHCI_INT_XFER_COMPLETE;
+            break;
+        case 6: {
+            const uint8_t extIdx = static_cast<uint8_t>((arg >> 16) & 0xFFU);
+            const uint8_t extVal = static_cast<uint8_t>((arg >> 8) & 0xFFU);
+            if (extIdx == 179U && !lockPartCfg) {
+                extCsd[179] = extVal;
+            } else if (extIdx == 183U) {
+                extCsd[183] = extVal;
+            }
+            resp[0] = (4U << 9) | (1U << 8);
+            normIntrSts |= SDHCI_INT_XFER_COMPLETE;
+            break;
+        }
+        case 8:
+            resp[0] = (4U << 9) | (1U << 8);
+            queueReadBytes(extCsd, 512U);
+            break;
+        case 9:
+            resp[0] = csdWriteProtected ? (1U << 5) : 0U; /* PERM_WRITE_PROTECT at CSD bit 13 -> resp[0] bit 5 */
+            break;
+        case 13:
+            resp[0] = (4U << 9) | (1U << 8); /* TRAN + READY_FOR_DATA */
+            break;
+        case 17:
+        case 18: {
+            if (idx == 18) ++cmd18Count;
+            resp[0] = (4U << 9) | (1U << 8);
+            const uint32_t startLba = arg;
+            const uint32_t nBlks = (idx == 18) ? blkCnt : 1U;
+            QByteArray tmp(static_cast<int>(nBlks * 512U), '\x00');
+            for (uint32_t b = 0; b < nBlks; ++b) {
+                if (startLba + b < kStorageWindowSectors) {
+                    std::memcpy(tmp.data() + (b * 512U), storage.constData() + ((startLba + b) * 512U), 512U);
+                }
+            }
+            queueReadBytes(reinterpret_cast<const uint8_t *>(tmp.constData()), static_cast<size_t>(tmp.size()));
+            break;
+        }
+        case 24:
+        case 25:
+            if (idx == 25) ++cmd25Count;
+            resp[0] = (4U << 9) | (1U << 8);
+            pendingWriteLba = arg;
+            pendingWriteBlocks = (idx == 25) ? blkCnt : 1U;
+            pioWriteWords.clear();
+            normIntrSts |= SDHCI_INT_BUF_WR_RDY;
+            break;
+        case 35:
+            eraseStartLba = arg;
+            resp[0] = (4U << 9) | (1U << 8);
+            break;
+        case 36:
+            eraseEndLba = arg;
+            resp[0] = (4U << 9) | (1U << 8);
+            break;
+        case 38:
+            ++eraseCmd38Count;
+            for (uint32_t lba = eraseStartLba; lba <= eraseEndLba && lba < kStorageWindowSectors; ++lba) {
+                std::memset(storage.data() + (lba * 512U), 0xFF, 512U);
+            }
+            resp[0] = (4U << 9) | (1U << 8);
+            normIntrSts |= SDHCI_INT_XFER_COMPLETE;
+            break;
+        default:
+            resp[0] = (4U << 9) | (1U << 8);
+            break;
+        }
+    }
+
+    uint32_t rd32(uint32_t off)
+    {
+        if (off == SDHCI_REG_RESP0) return resp[0];
+        if (off == SDHCI_REG_RESP1) return resp[1];
+        if (off == SDHCI_REG_RESP2) return resp[2];
+        if (off == SDHCI_REG_RESP3) return resp[3];
+        if (off == SDHCI_REG_PRESENT_STATE) return SDHCI_PSR_DAT0_LEVEL;
+        if (off == SDHCI_REG_CAPS_LO) return capsLo;
+        if (off == SDHCI_REG_BUF_DATA) {
+            uint32_t v = 0U;
+            if (!pioReadWords.empty()) {
+                v = pioReadWords.front();
+                pioReadWords.pop_front();
+                if (pioReadWords.empty()) {
+                    normIntrSts |= SDHCI_INT_XFER_COMPLETE;
+                } else if ((pioReadWords.size() % 128U) == 0U) {
+                    normIntrSts |= SDHCI_INT_BUF_RD_RDY;
+                }
+            }
+            return v;
+        }
+        return 0U;
+    }
+
+    void wr32(uint32_t off, uint32_t val)
+    {
+        if (off == SDHCI_REG_ARG) {
+            arg = val;
+            return;
+        }
+        if (off == SDHCI_REG_BUF_DATA) {
+            pioWriteWords.push_back(val);
+            const size_t totalWords = static_cast<size_t>(pendingWriteBlocks) * 128U;
+            if (pioWriteWords.size() >= totalWords) {
+                for (uint32_t b = 0; b < pendingWriteBlocks; ++b) {
+                    if (pendingWriteLba + b < kStorageWindowSectors) {
+                        uint8_t *dst = reinterpret_cast<uint8_t *>(storage.data()) + ((pendingWriteLba + b) * 512U);
+                        for (uint32_t w = 0; w < 128U; ++w) {
+                            const uint32_t word = pioWriteWords[b * 128U + w];
+                            dst[w * 4U + 0U] = static_cast<uint8_t>(word & 0xFFU);
+                            dst[w * 4U + 1U] = static_cast<uint8_t>((word >> 8) & 0xFFU);
+                            dst[w * 4U + 2U] = static_cast<uint8_t>((word >> 16) & 0xFFU);
+                            dst[w * 4U + 3U] = static_cast<uint8_t>((word >> 24) & 0xFFU);
+                        }
+                    }
+                }
+                normIntrSts |= SDHCI_INT_XFER_COMPLETE;
+            } else if ((pioWriteWords.size() % 128U) == 0U) {
+                normIntrSts |= SDHCI_INT_BUF_WR_RDY;
+            }
+        }
+    }
+
+    uint16_t rd16(uint32_t off)
+    {
+        if (off == SDHCI_REG_BLK_SIZE) return blkSize;
+        if (off == SDHCI_REG_BLK_CNT) return blkCnt;
+        if (off == SDHCI_REG_XFER_MODE) return xferMode;
+        if (off == SDHCI_REG_CLK_CTRL) return clkCtrl;
+        if (off == SDHCI_REG_NORM_INTR_STS) return normIntrSts;
+        if (off == SDHCI_REG_ERR_INTR_STS) return errIntrSts;
+        return 0U;
+    }
+
+    void wr16(uint32_t off, uint16_t val)
+    {
+        if (off == SDHCI_REG_BLK_SIZE) { blkSize = val; return; }
+        if (off == SDHCI_REG_BLK_CNT) { blkCnt = val; return; }
+        if (off == SDHCI_REG_XFER_MODE) { xferMode = val; return; }
+        if (off == SDHCI_REG_CLK_CTRL) {
+            clkCtrl = val;
+            if ((val & SDHCI_CLK_INT_EN) != 0U) {
+                clkCtrl |= SDHCI_CLK_INT_STABLE;
+            }
+            return;
+        }
+        if (off == SDHCI_REG_NORM_INTR_STS) { normIntrSts = static_cast<uint16_t>(normIntrSts & ~val); return; }
+        if (off == SDHCI_REG_ERR_INTR_STS) { errIntrSts = static_cast<uint16_t>(errIntrSts & ~val); return; }
+        if (off == SDHCI_REG_NORM_INTR_STS_EN) { normIntrStsEn = val; return; }
+        if (off == SDHCI_REG_ERR_INTR_STS_EN) { errIntrStsEn = val; return; }
+        if (off == SDHCI_REG_CMD) { executeCmd(val); return; }
+    }
+
+    uint8_t rd8(uint32_t off)
+    {
+        if (off == SDHCI_REG_HOST_CTRL1) return hostCtrl1;
+        if (off == SDHCI_REG_PWR_CTRL) return pwrCtrl;
+        if (off == SDHCI_REG_TIMEOUT_CTRL) return timeoutCtrl;
+        if (off == SDHCI_REG_SW_RST) return 0U; /* Reset clears immediately in simulator */
+        return 0U;
+    }
+
+    void wr8(uint32_t off, uint8_t val)
+    {
+        if (off == SDHCI_REG_HOST_CTRL1) { hostCtrl1 = val; return; }
+        if (off == SDHCI_REG_PWR_CTRL) { pwrCtrl = val; return; }
+        if (off == SDHCI_REG_TIMEOUT_CTRL) { timeoutCtrl = val; return; }
+        if (off == SDHCI_REG_SW_RST) { swRst = val; return; }
+    }
+};
+
+MockSdhciEmmcHardware g_sd;
+
+uint32_t sdHostRd32(uint32_t off) { return g_sd.rd32(off); }
+void     sdHostWr32(uint32_t off, uint32_t val) { g_sd.wr32(off, val); }
+uint16_t sdHostRd16(uint32_t off) { return g_sd.rd16(off); }
+void     sdHostWr16(uint32_t off, uint16_t val) { g_sd.wr16(off, val); }
+uint8_t  sdHostRd8(uint32_t off) { return g_sd.rd8(off); }
+void     sdHostWr8(uint32_t off, uint8_t val) { g_sd.wr8(off, val); }
+
 } // namespace
 
 class TestTargetFlasherC : public QObject {
@@ -299,6 +601,8 @@ private slots:
     {
         g_hw.reset();
         gqspi_set_host_mmio(&hostWrite, &hostRead);
+        g_sd.reset();
+        sdhci_set_host_mmio(&sdHostRd32, &sdHostWr32, &sdHostRd16, &sdHostWr16, &sdHostRd8, &sdHostWr8);
     }
 
     void testCrc32MatchesHostImplementation()
@@ -419,6 +723,88 @@ private slots:
         g_hw.statusReg = 0x7CU;
         g_hw.hwWriteProtect = true;
         QCOMPARE(qspi_nor_unlock_bp(&info), static_cast<int>(K26_ERR_BP_UNLOCK_FAIL));
+    }
+
+    void testEmmcInitAutoClearPartCfgAndBusWidth()
+    {
+        /* Simulate eMMC previously configured to boot from Boot Partition 1 (EXT_CSD[179] = 0x48) */
+        g_sd.extCsd[179] = 0x48U;
+
+        EmmcInfo info{};
+        QCOMPARE(emmc_init(&info), static_cast<int>(K26_EMMC_ERR_NONE));
+        QCOMPARE(g_sd.pwrCtrl, static_cast<uint8_t>(0x0BU)); /* 1.8V + Bus Power ON */
+        QCOMPARE(info.mid, static_cast<uint8_t>(0x13U));
+        QCOMPARE(QString::fromLatin1(info.pnm), QStringLiteral("S0J9K8"));
+        QCOMPARE(info.sector_count, MockSdhciEmmcHardware::kTotalSectors);
+        QCOMPARE(info.part_cfg_before, static_cast<uint8_t>(0x48U));
+        QCOMPARE(info.part_cfg_after, static_cast<uint8_t>(0x00U));
+        QCOMPARE(info.part_cfg_cleared, static_cast<uint8_t>(1U));
+        QCOMPARE(g_sd.extCsd[179], static_cast<uint8_t>(0x00U));
+        QCOMPARE(info.bus_width, static_cast<uint8_t>(8U));
+        QVERIFY((g_sd.hostCtrl1 & SDHCI_HCTL1_EXT_DAT_8BIT) != 0U);
+        QCOMPARE(info.clk_mhz, static_cast<uint8_t>(25U));
+    }
+
+    void testEmmcWriteReadMultiBlockAndErase()
+    {
+        EmmcInfo info{};
+        QCOMPARE(emmc_init(&info), static_cast<int>(K26_EMMC_ERR_NONE));
+
+        /* Write 140 blocks (70 KB > 128-block chunk boundary!) starting at LBA 3144 */
+        QByteArray payload(140 * 512, '\0');
+        for (int i = 0; i < payload.size(); ++i) {
+            payload[i] = static_cast<char>((i * 43 + 7) & 0xFF);
+        }
+        QCOMPARE(emmc_write_blocks(&info, 3144U, 140U, reinterpret_cast<const uint8_t *>(payload.constData())),
+                 static_cast<int>(K26_EMMC_ERR_NONE));
+        QVERIFY(g_sd.cmd25Count >= 2); /* 128 + 12 blocks */
+
+        /* Read back 140 blocks and verify byte-for-byte + IEEE CRC32 match */
+        QByteArray readback(140 * 512, '\0');
+        QCOMPARE(emmc_read_blocks(&info, 3144U, 140U, reinterpret_cast<uint8_t *>(readback.data())),
+                 static_cast<int>(K26_EMMC_ERR_NONE));
+        QVERIFY(g_sd.cmd18Count >= 2);
+        QCOMPARE(readback, payload);
+        QCOMPARE(k26_crc32_compute(reinterpret_cast<const uint8_t *>(readback.constData()), readback.size()),
+                 FirmwareValidator::computeCrc32(payload));
+
+        /* Plant non-zero signatures at MBR (LBA 0) and VBR (LBA 2048), then erase LBA 0..3000 */
+        QByteArray mbr(512, '\xAA');
+        QCOMPARE(emmc_write_blocks(&info, 0U, 1U, reinterpret_cast<const uint8_t *>(mbr.constData())), 0);
+        QCOMPARE(emmc_write_blocks(&info, 2048U, 1U, reinterpret_cast<const uint8_t *>(mbr.constData())), 0);
+
+        QCOMPARE(emmc_erase_range(&info, 0U, 3000U), static_cast<int>(K26_EMMC_ERR_NONE));
+        QCOMPARE(g_sd.eraseCmd38Count, 1);
+
+        /* Verify MBR (LBA 0) and VBR (LBA 2048) were explicitly zero-wiped */
+        QByteArray checkSec(512, '\x55');
+        QCOMPARE(emmc_read_blocks(&info, 0U, 1U, reinterpret_cast<uint8_t *>(checkSec.data())), 0);
+        QCOMPARE(checkSec, QByteArray(512, '\x00'));
+        QCOMPARE(emmc_read_blocks(&info, 2048U, 1U, reinterpret_cast<uint8_t *>(checkSec.data())), 0);
+        QCOMPARE(checkSec, QByteArray(512, '\x00'));
+
+        /* Out-of-range LBA rejected */
+        QCOMPARE(emmc_write_blocks(&info, info.sector_count, 1U, reinterpret_cast<const uint8_t *>(mbr.constData())),
+                 static_cast<int>(K26_EMMC_ERR_OUT_OF_RANGE));
+    }
+
+    void testEmmcWriteProtectAndPartCfgFailure()
+    {
+        /* 1. CSD permanent write protect fails with K26_EMMC_ERR_WP_LOCKED */
+        g_sd.csdWriteProtected = true;
+        EmmcInfo info{};
+        QCOMPARE(emmc_init(&info), static_cast<int>(K26_EMMC_ERR_WP_LOCKED));
+
+        /* 2. EXT_CSD[171] US_PERM_WP_EN fails with K26_EMMC_ERR_WP_LOCKED */
+        g_sd.reset();
+        g_sd.extCsd[171] = 0x04U;
+        QCOMPARE(emmc_init(&info), static_cast<int>(K26_EMMC_ERR_WP_LOCKED));
+
+        /* 3. Locked EXT_CSD[179] that refuses to clear returns K26_EMMC_ERR_PART_CFG_FAIL */
+        g_sd.reset();
+        g_sd.extCsd[179] = 0x48U;
+        g_sd.lockPartCfg = true;
+        QCOMPARE(emmc_init(&info), static_cast<int>(K26_EMMC_ERR_PART_CFG_FAIL));
     }
 };
 

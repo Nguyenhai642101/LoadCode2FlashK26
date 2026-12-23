@@ -90,7 +90,7 @@ Nếu bạn đã chạy `scripts\setup_devtools.ps1`, mở **Edit → Preference
 4. Bấm **Build (`Ctrl + B`)** để biên dịch 3 target chính:
    - `k26flasher_core` (thư viện tĩnh chứa lõi validate, `.flash`, OpenOCD client, state machine nạp, driver helper, logger)
    - `k26flasher_ui` (thư viện tĩnh chứa giao diện Qt Designer `MainWindow.ui`, `UartMonitorWidget.ui`, `DriverSetupDialog.ui`, các custom widget `PortComboBox`, `StepChecklistWidget`, và theme `src/resources/theme.qss` qua `ui_theme.qrc`)
-   - `K26Flasher` (file chạy GUI `K26Flasher.exe` có nhúng sẵn `target_flasher/bin/k26_qspi_flasher.elf` và `app.ico` qua `src/resources/resources.qrc`)
+   - `K26Flasher` (file chạy GUI `K26Flasher.exe` có nhúng sẵn cả **`target_flasher/bin/k26_qspi_flasher.elf`** lẫn **`target_flasher/bin/k26_emmc_flasher.elf`** và `app.ico` qua `src/resources/resources.qrc`)
 5. **Chỉnh sửa giao diện trực quan bằng Qt Designer (kéo-thả trong Qt Creator):**
    - Double-click trực tiếp vào các file form `.ui` trong cây project của Qt Creator để kéo-thả layout, đổi kích thước (`minimumSize`, `margin`, `spacing`), đổi chữ hiển thị mà **không cần sửa code C++**:
      - `src/ui/MainWindow.ui` — Cửa sổ chính (Menu bar, thanh kết nối `Port (COM / JTAG)`, khung `.flash`, tiến trình nạp, tab `UART Console` / `Flash Log`)
@@ -106,7 +106,7 @@ Nếu bạn đã chạy `scripts\setup_devtools.ps1`, mở **Edit → Preference
    - **Lưu ý quan trọng khi sửa `.ui`:** Giữ nguyên thuộc tính `objectName` của các nút/ô nhập (ví dụ `portCombo`, `connectBtn`, `startBtn`, `abortBtn`, `resultBanner`, `flashLog`) vì logic C++ kết nối signal/slot theo tên đó (`ui->startBtn`, ...).
 6. **Lưu ý khi bấm Run (`Ctrl + R`) ngay từ Qt Creator:**
    - Để dùng được các tính năng gọi OpenOCD (`Test JTAG`, `Start Flash`) và cài driver (`Install JTAG Driver`), cần chạy sẵn `scripts\setup_devtools.ps1` và `scripts\build_wdi_simple.ps1` ít nhất 1 lần. Lớp `AppPaths` trong `src/core/FtdiProfile.cpp` tự động tìm `.tools\openocd` và `.tools\wdi-simple` khi chạy từ thư mục `build\`.
-   - Nếu sửa mã nguồn bare-metal trong `target_flasher/src/*`, hãy chạy trước `powershell -ExecutionPolicy Bypass -File scripts\build_flasher.ps1` để cập nhật `target_flasher\bin\k26_qspi_flasher.elf`, rồi Build lại trong Qt Creator để `AUTOMOC/AUTOUIC/AUTORCC` nhúng bản ELF mới vào `K26Flasher.exe`.
+   - Nếu sửa mã nguồn bare-metal trong `target_flasher/src/*`, hãy chạy trước `powershell -ExecutionPolicy Bypass -File scripts\build_flasher.ps1` để cập nhật cả `target_flasher\bin\k26_qspi_flasher.elf` và `target_flasher\bin\k26_emmc_flasher.elf` (bắt buộc cờ `-mstrict-align`), rồi Build lại trong Qt Creator để `AUTOMOC/AUTOUIC/AUTORCC` nhúng bản ELF mới vào `K26Flasher.exe`.
 
 ---
 
@@ -207,38 +207,49 @@ K26_v1.2.0/
 
 **Yêu cầu bắt buộc với 2 file đầu vào:**
 1. **`BOOT.bin`:**
-   - Phải hợp lệ cho Zynq UltraScale+ MPSoC (K26 SOM), chứa đầy đủ các phân vùng thiết kế cần cho Cold Boot từ QSPI32.
-   - Kích thước tối đa **`<= 62 MB`** (`0x03E00000` bytes) vì app ghi bắt đầu từ offset **`0x00200000`** trên chip QSPI 64 MB (`MT25QU512`).
+   - Phải hợp lệ cho Zynq UltraScale+ MPSoC (K26 SOM), chứa đầy đủ các phân vùng thiết kế cần cho Cold Boot.
+   - **Nếu `-Target qspi`:** kích thước tối đa **`<= 62 MB`** (`0x03E00000` bytes) vì app ghi bắt đầu từ offset **`0x00200000`** trên chip QSPI 64 MB (`MT25QU512`).
+   - **Nếu `-Target emmc`:** kích thước tối đa **`<= 250 MB`** (app tự bọc MBR + phân vùng FAT32 `260 MB` chuẩn UG1085 / `xfsbl_sd.c` với `/BOOT.BIN` tại `LBA 3144`).
    - Script ưu tiên tìm file tên `BOOT.bin` (không phân biệt hoa thường); nếu không có sẽ lấy file `.bin` đầu tiên trong thư mục.
 2. **`fsbl.elf`:**
-   - Phải là file **ELF64 Little-Endian AArch64 (`e_machine = 183`)** biên dịch cho Cortex-A53 #0 của K26 SOM (khởi tạo PLL, DDR4, MIO 0..5, GQSPI).
+   - Phải là file **ELF64 Little-Endian AArch64 (`e_machine = 183`)** biên dịch cho Cortex-A53 #0 của K26 SOM:
+     - Gói **QSPI (`-Target qspi`)**: bật PLL, DDR4, MIO 0..5, **GQSPI**.
+     - Gói **eMMC (`-Target emmc`)**: bật PLL, DDR4, **SD0 (MIO 13–22, eMMC 1.8V 8-bit)**.
    - Script tự nhận các tên: `fsbl.elf`, `zynqmp_fsbl.elf`, `fsbl_a53.elf`, hoặc file `*fsbl*.elf` / `.elf` duy nhất trong thư mục.
    - **Không cần** file `pmufw.elf` rời.
 
 ---
 
-### 2.2. Cách 1 — Đóng gói nhanh bằng kéo-thả (`pack_flash.bat`)
+### 2.2. Cách 1 — Đóng gói nhanh bằng kéo-thả (`pack_flash.bat` / `pack_flash_emmc.bat`)
 
 Cách đơn giản nhất cho kỹ sư R&D khi phát hành nhanh bằng khóa mặc định của team:
 
 1. Mở Windows Explorer, trỏ tới thư mục `scripts\` trong repo.
-2. **Kéo thư mục** chứa `BOOT.bin` + `fsbl.elf` (ví dụ `K26_v1.2.0`) **thả trực tiếp lên file `scripts\pack_flash.bat`**.
-3. Cửa sổ lệnh sẽ chạy tự động:
-   - Nén `BOOT.bin`, `fsbl.elf` và `manifest.json` thành `.tar.gz`.
-   - Mã hóa bằng khóa mặc định của team (trùng khớp với khóa nhúng trong `K26Flasher.exe`).
-   - Xuất ra file **`K26_v1.2.0.flash`** ngay bên cạnh thư mục đầu vào và hiển thị mã **MD5** + dung lượng.
+2. **Kéo thư mục** chứa `BOOT.bin` + `fsbl.elf` thả trực tiếp lên:
+   - **`scripts\pack_flash.bat`** → đóng gói cho **QSPI (`-Target qspi`)**.
+   - **`scripts\pack_flash_emmc.bat`** → đóng gói cho **eMMC (`-Target emmc`)**.
+3. Cửa sổ lệnh sẽ tự nén `BOOT.bin`, `fsbl.elf`, `manifest.json` (có trường `"target": "qspi"` hoặc `"emmc"`), mã hóa bằng khóa mặc định của team và xuất file `.flash` kèm mã **MD5**.
 
 ---
 
-### 2.3. Cách 2 — Đóng gói bằng PowerShell (`pack_flash.ps1`, gắn Version & kiểm soát đầu ra)
+### 2.3. Cách 2 — Đóng gói bằng PowerShell (`pack_flash.ps1`, gắn Version & Target)
 
-Khuyên dùng cho quy trình phát hành chính thức hoặc tích hợp CI/CD để gắn số phiên bản (`Version`) hiển thị trên app xưởng:
+Khuyên dùng cho quy trình phát hành chính thức hoặc tích hợp CI/CD để gắn rõ `-Target` (`qspi` hoặc `emmc`) và `-Version`:
 
 ```powershell
+# Đóng gói cho mạch QSPI (KV260 / custom QSPI):
 powershell -ExecutionPolicy Bypass -File scripts\pack_flash.ps1 `
-    -InputDir D:\Releases\K26_v1.2.0 `
-    -OutputFile D:\Releases\K26_App_v1.2.0.flash `
-    -Version "1.2.0"
+    -InputDir D:\Releases\K26_QSPI_v1.2.0 `
+    -OutputFile D:\Releases\K26_QSPI_v1.2.0.flash `
+    -Version "1.2.0" `
+    -Target qspi
+
+# Đóng gói cho mạch Production K26C/K26I eMMC (SD0):
+powershell -ExecutionPolicy Bypass -File scripts\pack_flash.ps1 `
+    -InputDir D:\Releases\K26_eMMC_v2.0.0 `
+    -OutputFile D:\Releases\K26_eMMC_v2.0.0.flash `
+    -Version "2.0.0" `
+    -Target emmc
 ```
 
 #### Bảng tham số của `scripts\pack_flash.ps1`
@@ -247,7 +258,8 @@ powershell -ExecutionPolicy Bypass -File scripts\pack_flash.ps1 `
 |---|---|---|---|
 | `-InputDir` | Có | — | Đường dẫn thư mục chứa `BOOT.bin` và `fsbl.elf` |
 | `-OutputFile` | Không | `<InputDir>.flash` | Đường dẫn file `.flash` xuất ra |
-| `-Version` | Không | `""` | Chuỗi phiên bản lưu vào `manifest.json` (ví dụ `"1.2.0"`), sẽ hiển thị trên giao diện `K26Flasher.exe` khi nạp |
+| `-Version` | Không | `""` | Chuỗi phiên bản lưu vào `manifest.json` (ví dụ `"2.0.0"`), hiển thị trên giao diện `K26Flasher.exe` |
+| `-Target` | Không | `"qspi"` | Bộ nhớ đích ghi vào `manifest.json` (`"qspi"` hoặc `"emmc"`). App đối chiếu trường này với `BOOT_MODE_POR (0xFF5E0204)` khi bấm **Start Flash** để chặn nạp nhầm! |
 | `-Password` | Không | Khóa mặc định của team trong `pack_flash.ps1` | **Nên để mặc định** để khớp với `K26Flasher.exe`. Nếu truyền mật khẩu khác, app xưởng sẽ từ chối file và báo file `.flash` không hợp lệ |
 | `-Iterations` | Không | `100000` | Số vòng lặp PBKDF2-HMAC-SHA256 |
 

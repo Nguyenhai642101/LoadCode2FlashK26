@@ -50,21 +50,44 @@ proc k26_unlock_dap {} {
     uscale.axi arp_examine
 }
 
-# Quick JTAG hardware diagnostic: verify TAP chain, unlock DAP, read XCK26 IDCODE & Boot Mode POR
+# Validate IEEE 1149.1 Xilinx JTAG IDCODE (non-zero, non-all-ones, bit0=1, Manufacturer ID=0x049)
+proc k26_is_valid_xilinx_id {val} {
+    set v [expr {$val & 0xFFFFFFFF}]
+    if {$v == 0 || $v == 0xFFFFFFFF} {
+        return 0
+    }
+    if {($v & 0x1) != 1} {
+        return 0
+    }
+    set mfg [expr {($v >> 1) & 0x7FF}]
+    if {$mfg != 0x049} {
+        return 0
+    }
+    return 1
+}
+
+# Quick JTAG hardware diagnostic: verify real XCK26 silicon power (IDCODE + DAP + CSU_IDCODE) & Boot Mode POR
+# Distinguishes USB-bus-powered FTDI with unpowered K26 board via explicit ERR: K26_BOARD_POWER_OFF
 proc k26_probe_jtag {} {
     global K26_CRL_BOOT_MODE_POR K26_CSU_IDCODE
 
+    set out ""
     if {[catch {
         k26_unlock_dap
         set tap_id 0
-        catch { set tap_id [jtag cget uscale.ps -idcode] }
-        set csu_id 0
-        catch { set csu_id [_k26_raw_read32 $K26_CSU_IDCODE] }
+        catch { set tap_id [expr {[jtag cget uscale.ps -idcode] & 0xFFFFFFFF}] }
+        set csu_id [expr {[_k26_raw_read32 $K26_CSU_IDCODE] & 0xFFFFFFFF}]
         set idcode [expr {$tap_id != 0 ? $tap_id : $csu_id}]
-        set boot_por [_k26_raw_read32 $K26_CRL_BOOT_MODE_POR]
+        if {![k26_is_valid_xilinx_id $idcode] || ![k26_is_valid_xilinx_id $csu_id]} {
+            error [format "POWER_OFF_INVALID_ID idcode=0x%08x csu_id=0x%08x" $idcode $csu_id]
+        }
+        set boot_por [expr {[_k26_raw_read32 $K26_CRL_BOOT_MODE_POR] & 0xFFFFFFFF}]
         set out [format "OK idcode=0x%08x csu_id=0x%08x boot_por=0x%08x" $idcode $csu_id $boot_por]
     } err]} {
-        return "ERR: k26_probe_jtag: $err"
+        if {[string match "*unable to open ftdi*" $err] || [string match "*LIBUSB_ERROR*" $err] || [string match "*no device found*" $err]} {
+            return "ERR: k26_probe_jtag: $err"
+        }
+        return "ERR: K26_BOARD_POWER_OFF: $err"
     }
     return $out
 }
@@ -191,7 +214,7 @@ proc k26_load_chunk {bin_path dst_addr} {
     return "OK"
 }
 
-# Step 8: Restore QSPI32 Boot Mode (0x2100) and soft reset so board boots newly flashed BOOT.bin
+# Step 8 (QSPI): Restore QSPI32 Boot Mode (0x2100) and soft reset so board boots newly flashed BOOT.bin
 proc k26_restore_qspi_boot {} {
     global K26_CRL_BOOT_MODE_USER K26_CRL_RESET_CTRL K26_CSU_MULTI_BOOT
 
@@ -206,6 +229,24 @@ proc k26_restore_qspi_boot {} {
         sleep 150
     } err]} {
         return "ERR: k26_restore_qspi_boot: $err"
+    }
+    return "OK"
+}
+
+# Step 8 (eMMC): Restore eMMC18 Boot Mode (0x6100) and soft reset so board boots /BOOT.BIN from eMMC User Area
+proc k26_restore_emmc_boot {} {
+    global K26_CRL_BOOT_MODE_USER K26_CRL_RESET_CTRL K26_CSU_MULTI_BOOT
+
+    if {[catch {
+        # Clear sticky CSU_MULTI_BOOT (0xFFCA0010) so BootROM starts cleanly from Partition 1 /BOOT.BIN
+        catch { _k26_raw_write32 $K26_CSU_MULTI_BOOT 0x00000000 }
+        # BOOT_MODE_USER = 0x6100 (use_alt=1 [bit 8], alt_boot_mode=6 [bits 15:12] = eMMC18 / SD0)
+        _k26_raw_write32 $K26_CRL_BOOT_MODE_USER 0x00006100
+        set rctrl [_k26_raw_read32 $K26_CRL_RESET_CTRL]
+        catch { _k26_raw_write32 $K26_CRL_RESET_CTRL [expr {$rctrl | 0x00000010}] }
+        sleep 150
+    } err]} {
+        return "ERR: k26_restore_emmc_boot: $err"
     }
     return "OK"
 }

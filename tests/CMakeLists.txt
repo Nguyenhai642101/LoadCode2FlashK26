@@ -1,8 +1,10 @@
-# 1. Host unit test compiling actual bare-metal target_flasher C drivers (gqspi.c, qspi_nor.c, crc32.c)
+# 1. Host unit test compiling actual bare-metal target_flasher C drivers (QSPI + eMMC + CRC32)
 add_executable(test_target_flasher_c
     test_target_flasher_c.cpp
     ${CMAKE_SOURCE_DIR}/target_flasher/src/gqspi.c
     ${CMAKE_SOURCE_DIR}/target_flasher/src/qspi_nor.c
+    ${CMAKE_SOURCE_DIR}/target_flasher/src/sdhci.c
+    ${CMAKE_SOURCE_DIR}/target_flasher/src/emmc.c
     ${CMAKE_SOURCE_DIR}/target_flasher/src/crc32.c
 )
 target_compile_definitions(test_target_flasher_c PRIVATE K26_HOST_TEST=1)

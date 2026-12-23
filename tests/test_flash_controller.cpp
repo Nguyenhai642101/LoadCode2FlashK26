@@ -6,6 +6,7 @@
 #include <QThread>
 
 #include "core/DriverHelper.h"
+#include "core/Fat32BootImageBuilder.h"
 #include "core/FirmwareValidator.h"
 #include "core/FlashController.h"
 #include "core/FlashHistoryLogger.h"
@@ -13,6 +14,7 @@
 #include "core/FtdiProfile.h"
 #include "core/SystemGuard.h"
 #include "mailbox.h"
+#include "mailbox_emmc.h"
 
 class SimulatedK26OpenOcdServer : public QObject {
     Q_OBJECT
@@ -21,6 +23,7 @@ public:
         : QObject(parent)
         , m_server(new QTcpServer(this))
         , m_qspiFlash(4 * 1024 * 1024, '\xFF') /* 4 MB: covers 0x000000..0x1FFFFF + 0x200000..0x3FFFFF */
+        , m_emmcStorage(6000 * 512, '\x00')    /* Covers LBA 0..5999 (MBR + FAT32 + up to 1.4 MB BOOT.BIN) */
     {
         connect(m_server, &QTcpServer::newConnection, this, &SimulatedK26OpenOcdServer::onNewConn);
     }
@@ -31,11 +34,18 @@ public:
     void setCorruptRamCrc(bool corrupt) { m_corruptRamCrc = corrupt; }
     void setFailRamCrcCount(int failCount) { m_failRamCrcRemaining = failCount; }
     void setFailJtagProbe(bool fail) { m_failJtagProbe = fail; }
+    void setPowerOffMode(int mode) { m_powerOffMode = mode; } /* 0=ON, 1=ERR:K26_BOARD_POWER_OFF, 2=idcode 0x0, 3=idcode 0xFFFFFFFF */
+    void setBootPor(uint32_t bootPor) { m_bootPor = bootPor; }
+    void setEmmcMode(bool emmc) { m_emmcMode = emmc; }
     void setDdrOk(bool ok) { m_ddrOk = ok; }
     void setHangFsbl(bool hang) { m_hangFsbl = hang; }
     const QByteArray &flashContents() const { return m_qspiFlash; }
     QByteArray &mutableFlashContents() { return m_qspiFlash; }
+    const QByteArray &emmcContents() const { return m_emmcStorage; }
+    QByteArray &mutableEmmcContents() { return m_emmcStorage; }
     bool qspiRestored() const { return m_qspiRestored; }
+    bool emmcRestored() const { return m_emmcRestored; }
+    int forceJtagCallCount() const { return m_forceJtagCallCount; }
     int programChunkCount() const { return m_programChunkCount; }
     int eraseCallCount() const { return m_eraseCallCount; }
 
@@ -62,12 +72,23 @@ private:
     QString handleTcl(const QString &cmd)
     {
         if (cmd == QLatin1String("k26_probe_jtag")) {
+            if (m_powerOffMode == 1) {
+                return QStringLiteral("ERR: K26_BOARD_POWER_OFF: POWER_OFF_INVALID_ID idcode=0x00000000 csu_id=0x00000000");
+            }
+            if (m_powerOffMode == 2) {
+                return QStringLiteral("OK idcode=0x00000000 csu_id=0x00000000 boot_por=0x00000000");
+            }
+            if (m_powerOffMode == 3) {
+                return QStringLiteral("OK idcode=0xffffffff csu_id=0xffffffff boot_por=0xffffffff");
+            }
             if (m_failJtagProbe) {
                 return QStringLiteral("ERR: k26_probe_jtag: TAP uscale.ps not responding");
             }
-            return QStringLiteral("OK idcode=0x14724093 csu_id=0x14724093 boot_por=0x00000002");
+            return QStringLiteral("OK idcode=0x14724093 csu_id=0x14724093 boot_por=0x%1")
+                .arg(m_bootPor, 8, 16, QLatin1Char('0'));
         }
         if (cmd == QLatin1String("k26_force_jtag_boot")) {
+            ++m_forceJtagCallCount;
             return QStringLiteral("OK 0x00000100");
         }
         if (cmd.startsWith(QLatin1String("k26_load_and_run_fsbl"))) {
@@ -80,7 +101,9 @@ private:
             return (m_fsblPolls >= 2) ? QStringLiteral("0x00000003") : QStringLiteral("0x00000000");
         }
         if (cmd.startsWith(QLatin1String("k26_load_and_run_flasher"))) {
-            m_regs[K26_MAILBOX_ADDR + K26_MB_OFF_MAGIC] = K26_MAILBOX_MAGIC;
+            const bool loadEmmc = m_emmcMode || cmd.contains(QLatin1String("emmc"), Qt::CaseInsensitive);
+            m_activeEmmc = loadEmmc;
+            m_regs[K26_MAILBOX_ADDR + K26_MB_OFF_MAGIC] = loadEmmc ? K26_EMMC_MAILBOX_MAGIC : K26_MAILBOX_MAGIC;
             m_regs[K26_MAILBOX_ADDR + K26_MB_OFF_STATUS] = K26_ST_IDLE;
             m_regs[K26_MAILBOX_ADDR + K26_MB_OFF_DOORBELL] = 0U;
             return QStringLiteral("OK");
@@ -99,6 +122,10 @@ private:
         }
         if (cmd == QLatin1String("k26_restore_qspi_boot")) {
             m_qspiRestored = true;
+            return QStringLiteral("OK");
+        }
+        if (cmd == QLatin1String("k26_restore_emmc_boot")) {
+            m_emmcRestored = true;
             return QStringLiteral("OK");
         }
         if (cmd.startsWith(QLatin1String("k26_write32 "))) {
@@ -127,6 +154,60 @@ private:
         const uint32_t expCrc = m_regs.value(K26_MAILBOX_ADDR + K26_MB_OFF_EXPECTED_CRC32, 0U);
 
         m_regs[K26_MAILBOX_ADDR + K26_MB_OFF_ERROR_CODE] = K26_ERR_NONE;
+        if (m_activeEmmc) {
+            if (cmd == K26_EMMC_CMD_INIT) {
+                /* Micron S0J (MID 0x13, PNM "S0J"), 16 GB (30,777,344 sectors), EXT_CSD[179] auto-cleared 0x48->0x00 */
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_CID_INFO] =
+                    (0x13U << 24) | (static_cast<uint32_t>('S') << 16) | (static_cast<uint32_t>('0') << 8) | static_cast<uint32_t>('J');
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_SECTOR_COUNT] = 30777344U;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_DDR_OK] = m_ddrOk ? 1U : 0U;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_EXT_INFO] = (1U << 24) | (0x48U << 16) | (8U << 8) | 25U;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_STATUS] = K26_EMMC_ST_OK;
+            } else if (cmd == K26_EMMC_CMD_ERASE) {
+                ++m_eraseCallCount;
+                const uint32_t sectors = (len == 0U) ? 6000U : qMin(len, 6000U);
+                for (uint32_t s = 0U; s < sectors && (off + s) * 512U < static_cast<uint32_t>(m_emmcStorage.size()); ++s) {
+                    std::memset(m_emmcStorage.data() + ((off + s) * 512U), 0x00, 512U);
+                }
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_PROGRESS_BYTES] = sectors;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_STATUS] = K26_EMMC_ST_OK;
+            } else if (cmd == K26_EMMC_CMD_PROGRAM) {
+                ++m_programChunkCount;
+                uint32_t ramCrc = FirmwareValidator::computeCrc32(m_stagingRam.left(static_cast<int>(len)));
+                bool injectCrcFail = m_corruptRamCrc;
+                if (m_failRamCrcRemaining > 0) {
+                    --m_failRamCrcRemaining;
+                    injectCrcFail = true;
+                }
+                if (injectCrcFail) ramCrc ^= 0xFFU;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_RESULT_CRC32] = ramCrc;
+                if (expCrc != 0U && ramCrc != expCrc) {
+                    m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_ERROR_CODE] = K26_EMMC_ERR_RAM_CRC_MISMATCH;
+                    m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_STATUS] = K26_EMMC_ST_ERROR;
+                } else {
+                    const uint32_t byteOff = off * 512U;
+                    for (uint32_t i = 0; i < len && (byteOff + i) < static_cast<uint32_t>(m_emmcStorage.size()); ++i) {
+                        m_emmcStorage[static_cast<int>(byteOff + i)] = m_stagingRam[static_cast<int>(i)];
+                    }
+                    m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_PROGRESS_BYTES] = len;
+                    m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_STATUS] = K26_EMMC_ST_OK;
+                }
+            } else if (cmd == K26_EMMC_CMD_VERIFY) {
+                const uint32_t byteOff = off * 512U;
+                const QByteArray slice = m_emmcStorage.mid(static_cast<int>(byteOff), static_cast<int>(len));
+                uint32_t crc = FirmwareValidator::computeCrc32(slice);
+                if (m_corruptVerify) crc ^= 0x00000001U;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_RESULT_CRC32] = crc;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_PROGRESS_BYTES] = len;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_STATUS] = K26_EMMC_ST_OK;
+            } else {
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_ERROR_CODE] = K26_EMMC_ERR_UNKNOWN_CMD;
+                m_regs[K26_EMMC_MAILBOX_ADDR + K26_EMB_OFF_STATUS] = K26_EMMC_ST_ERROR;
+            }
+            m_regs[K26_MAILBOX_ADDR + K26_MB_OFF_DOORBELL] = 0U;
+            return;
+        }
+
         if (cmd == K26_CMD_INIT) {
             m_regs[K26_MAILBOX_ADDR + K26_MB_OFF_JEDEC_ID] = 0x0020BB20U;
             m_regs[K26_MAILBOX_ADDR + K26_MB_OFF_FLASH_SIZE] = 64U * 1024U * 1024U;
@@ -178,17 +259,24 @@ private:
     QByteArray m_buf;
     QByteArray m_stagingRam;
     QByteArray m_qspiFlash;
+    QByteArray m_emmcStorage;
     QHash<uint32_t, uint32_t> m_regs;
     int m_fsblPolls = 0;
+    int m_forceJtagCallCount = 0;
     int m_programChunkCount = 0;
     int m_eraseCallCount = 0;
     int m_failRamCrcRemaining = 0;
+    int m_powerOffMode = 0;
+    uint32_t m_bootPor = 0x00000002U;
+    bool m_emmcMode = false;
+    bool m_activeEmmc = false;
     bool m_corruptVerify = false;
     bool m_corruptRamCrc = false;
     bool m_failJtagProbe = false;
     bool m_ddrOk = true;
     bool m_hangFsbl = false;
     bool m_qspiRestored = false;
+    bool m_emmcRestored = false;
 };
 
 class TestFlashController : public QObject {
@@ -727,6 +815,211 @@ private slots:
         QVERIFY(FlashController::formatFriendlyErrorHint(QStringLiteral("Timed out waiting for FSBL completion")).contains(QLatin1String("Power-cycle")));
         QVERIFY(FlashController::formatFriendlyErrorHint(QStringLiteral("CRC32 mismatch")).contains(QLatin1String("JTAG clock")));
         QVERIFY(FlashController::formatFriendlyErrorHint(QStringLiteral("Block Protection bits")).contains(QLatin1String("WP#")));
+        QVERIFY(FlashController::formatFriendlyErrorHint(QStringLiteral("K26_BOARD_POWER_OFF: all zeroes")).contains(QLatin1String("12V")));
+        QVERIFY(FlashController::formatFriendlyErrorHint(QStringLiteral("Boot Mode mismatch: eMMC vs QSPI")).contains(QLatin1String("matching .flash")));
+    }
+
+    void testEmmcFull8StepFlashFat32RetryVerifyAndErase()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString srcDir = dir.filePath(QStringLiteral("emmc_src"));
+        QDir().mkpath(srcDir);
+
+        QByteArray bootData(768 * 1024, '\0');
+        for (int i = 0; i < bootData.size(); ++i) bootData[i] = static_cast<char>((i * 53 + 9) & 0xFF);
+        bootData[0x24] = 'X'; bootData[0x25] = 'L'; bootData[0x26] = 'N'; bootData[0x27] = 'X';
+
+        QByteArray fsblData(256, '\0');
+        fsblData[0] = 0x7F; fsblData[1] = 'E'; fsblData[2] = 'L'; fsblData[3] = 'F';
+        fsblData[4] = 2; fsblData[5] = 1; fsblData[6] = 1; fsblData[18] = static_cast<char>(183);
+        const uint64_t entry = 0xFFFC0000ULL;
+        for (int i = 0; i < 8; ++i) fsblData[24 + i] = static_cast<char>((entry >> (i * 8)) & 0xFF);
+
+        const QString emmcElfPath = dir.filePath(QStringLiteral("k26_emmc_flasher.elf"));
+        {
+            QFile f(QDir(srcDir).filePath(QStringLiteral("BOOT.bin"))); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(bootData);
+            QFile g(QDir(srcDir).filePath(QStringLiteral("fsbl.elf"))); QVERIFY(g.open(QIODevice::WriteOnly)); g.write(fsblData);
+            QFile h(emmcElfPath); QVERIFY(h.open(QIODevice::WriteOnly)); h.write("FAKE_EMMC_FLASHER");
+        }
+
+        const QString pkgPath = dir.filePath(QStringLiteral("K26_eMMC_v2.0.flash"));
+        QString err;
+        QVERIFY2(FlashPackage::createPackageFromFolder(srcDir, pkgPath, QByteArray(), QStringLiteral("2.0.0"),
+                                                       &err, FlashTargetMedia::Emmc), qPrintable(err));
+
+        SimulatedK26OpenOcdServer sim;
+        sim.setBootPor(0x00000006U); /* eMMC18 (0x6) */
+        sim.setEmmcMode(true);
+        sim.setFailRamCrcCount(1);   /* Trigger 1x RAM CRC auto-retry on eMMC */
+        QVERIFY(sim.start());
+
+        FlashJobConfig job;
+        job.packageTarget = FlashTargetMedia::Emmc;
+        job.flashPackagePath = pkgPath;
+        job.displayFirmwareName = QStringLiteral("K26_eMMC_v2.0.flash");
+        job.useExternalTclEndpoint = true;
+        job.externalTclPort = sim.port();
+        job.emmcFlasherElfOverride = emmcElfPath;
+        job.pollIntervalMs = 10;
+
+        QString summary;
+        QStringList logs;
+        QString auditedTempDir;
+        QVERIFY2(runJob(job, &summary, -1, &logs, nullptr, nullptr, &auditedTempDir), qPrintable(summary));
+        QVERIFY(summary.contains(QLatin1String("eMMC")));
+        QVERIFY(summary.contains(QLatin1String("LBA 3144")));
+        QVERIFY(sim.emmcRestored());
+        QVERIFY(!QFileInfo::exists(auditedTempDir));
+
+        const QString joinedLogs = logs.join(QLatin1Char('\n'));
+        QVERIFY(joinedLogs.contains(QLatin1String("EXT_CSD[179]")));
+        QVERIFY(joinedLogs.contains(QLatin1String("retrying chunk (1/2)")));
+        QVERIFY(joinedLogs.contains(QLatin1String("CRC32 MATCH")));
+
+        /* Verify simulated eMMC contains exact MBR (LBA 0), FAT32 (LBA 2048..3143), and BOOT.BIN (LBA 3144) */
+        Fat32BootImage expectedFat;
+        QVERIFY(Fat32BootImageBuilder::build(static_cast<uint64_t>(bootData.size()), &expectedFat));
+        QCOMPARE(sim.emmcContents().mid(0, 512), expectedFat.mbrSector);
+        QCOMPARE(sim.emmcContents().mid(2048 * 512, expectedFat.fatHeader.size()), expectedFat.fatHeader);
+        QCOMPARE(sim.emmcContents().mid(3144 * 512, bootData.size()), bootData);
+
+        /* Verify-Only PASS on eMMC */
+        job.mode = FlashOperationMode::VerifyOnly;
+        QHash<int, int> steps;
+        QVERIFY2(runJob(job, &summary, -1, nullptr, nullptr, &steps), qPrintable(summary));
+        QVERIFY(summary.contains(QLatin1String("VERIFY-ONLY PASS")));
+        QCOMPARE(steps.value(static_cast<int>(FlashStep::EraseQspi)), static_cast<int>(StepStatus::Skipped));
+        QCOMPARE(steps.value(static_cast<int>(FlashStep::ProgramBootBin)), static_cast<int>(StepStatus::Skipped));
+
+        /* Erase-Only PASS on eMMC (wipes MBR & VBR) */
+        job.mode = FlashOperationMode::EraseOnly;
+        job.eraseLengthSectors = 4096U;
+        QVERIFY2(runJob(job, &summary, -1, nullptr, nullptr, &steps), qPrintable(summary));
+        QVERIFY(summary.contains(QLatin1String("ERASE-ONLY PASS")));
+        QCOMPARE(sim.emmcContents().mid(0, 512), QByteArray(512, '\x00'));
+        QCOMPARE(sim.emmcContents().mid(2048 * 512, 512), QByteArray(512, '\x00'));
+    }
+
+    void testBootModeMismatchBlockedAtStep1()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString srcDir = dir.filePath(QStringLiteral("src"));
+        QDir().mkpath(srcDir);
+        QByteArray bootData(64 * 1024, '\x5A');
+        bootData[0x24] = 'X'; bootData[0x25] = 'L'; bootData[0x26] = 'N'; bootData[0x27] = 'X';
+        QByteArray fsblData(256, '\0');
+        fsblData[0] = 0x7F; fsblData[1] = 'E'; fsblData[2] = 'L'; fsblData[3] = 'F';
+        fsblData[4] = 2; fsblData[5] = 1; fsblData[6] = 1; fsblData[18] = static_cast<char>(183);
+        const uint64_t entry = 0xFFFC0000ULL;
+        for (int i = 0; i < 8; ++i) fsblData[24 + i] = static_cast<char>((entry >> (i * 8)) & 0xFF);
+        {
+            QFile f(QDir(srcDir).filePath(QStringLiteral("BOOT.bin"))); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(bootData);
+            QFile g(QDir(srcDir).filePath(QStringLiteral("fsbl.elf"))); QVERIFY(g.open(QIODevice::WriteOnly)); g.write(fsblData);
+        }
+
+        const QString qspiPkg = dir.filePath(QStringLiteral("qspi.flash"));
+        const QString emmcPkg = dir.filePath(QStringLiteral("emmc.flash"));
+        QVERIFY(FlashPackage::createPackageFromFolder(srcDir, qspiPkg, QByteArray(), QStringLiteral("1.0"), nullptr, FlashTargetMedia::Qspi));
+        QVERIFY(FlashPackage::createPackageFromFolder(srcDir, emmcPkg, QByteArray(), QStringLiteral("1.0"), nullptr, FlashTargetMedia::Emmc));
+
+        /* Case 1: eMMC board (0x6) + QSPI package -> blocked at Step 1 */
+        {
+            SimulatedK26OpenOcdServer sim;
+            sim.setBootPor(0x00000006U);
+            QVERIFY(sim.start());
+            FlashJobConfig job;
+            job.flashPackagePath = qspiPkg;
+            job.useExternalTclEndpoint = true;
+            job.externalTclPort = sim.port();
+            job.pollIntervalMs = 10;
+            QString summary;
+            QVERIFY(!runJob(job, &summary));
+            QVERIFY2(summary.contains(QLatin1String("Boot Mode mismatch")), qPrintable(summary));
+            QCOMPARE(sim.forceJtagCallCount(), 0);
+            QCOMPARE(sim.eraseCallCount(), 0);
+            QCOMPARE(sim.programChunkCount(), 0);
+        }
+
+        /* Case 2: QSPI board (0x2) + eMMC package -> blocked at Step 1 */
+        {
+            SimulatedK26OpenOcdServer sim;
+            sim.setBootPor(0x00000002U);
+            QVERIFY(sim.start());
+            FlashJobConfig job;
+            job.flashPackagePath = emmcPkg;
+            job.useExternalTclEndpoint = true;
+            job.externalTclPort = sim.port();
+            job.pollIntervalMs = 10;
+            QString summary;
+            QVERIFY(!runJob(job, &summary));
+            QVERIFY2(summary.contains(QLatin1String("Boot Mode mismatch")), qPrintable(summary));
+            QCOMPARE(sim.forceJtagCallCount(), 0);
+            QCOMPARE(sim.eraseCallCount(), 0);
+        }
+    }
+
+    void testBoardPowerOffProtectionOnConnectAndFlash()
+    {
+        for (int mode : {1, 2, 3}) {
+            SimulatedK26OpenOcdServer sim;
+            sim.setPowerOffMode(mode);
+            QVERIFY(sim.start());
+
+            /* 1. probeBootModeOnConnect must report success=false AND boardPowerOff=true */
+            QThread wt;
+            FlashController ctrl;
+            ctrl.moveToThread(&wt);
+            wt.start();
+
+            bool gotSignal = false, ok = true, powerOff = false;
+            QString detail;
+            QEventLoop loop;
+            connect(&ctrl, &FlashController::connectProbeFinished, this,
+                    [&](bool s, bool po, const QString &, uint32_t, const QString &d) {
+                        gotSignal = true; ok = s; powerOff = po; detail = d;
+                        loop.quit();
+                    });
+            FlashJobConfig job;
+            job.useExternalTclEndpoint = true;
+            job.externalTclPort = sim.port();
+            qRegisterMetaType<FlashJobConfig>("FlashJobConfig");
+            QMetaObject::invokeMethod(&ctrl, "probeBootModeOnConnect", Qt::QueuedConnection, Q_ARG(FlashJobConfig, job));
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            loop.exec();
+            wt.quit();
+            wt.wait();
+
+            QVERIFY(gotSignal);
+            QVERIFY(!ok);
+            QVERIFY2(powerOff, qPrintable(detail));
+            QVERIFY2(detail.contains(QLatin1String("POWER_OFF")) || detail.contains(QLatin1String("12V")), qPrintable(detail));
+        }
+
+        /* 2. startFlashing when 12V power drops after Connect -> fails immediately at Step 1 */
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString bootPath = dir.filePath(QStringLiteral("BOOT.bin"));
+        const QString fsblPath = dir.filePath(QStringLiteral("fsbl.elf"));
+        {
+            QFile f(bootPath); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(QByteArray(4096, '\xAA'));
+            QFile g(fsblPath); QVERIFY(g.open(QIODevice::WriteOnly)); g.write("FAKE_FSBL");
+        }
+        SimulatedK26OpenOcdServer sim;
+        sim.setPowerOffMode(1);
+        QVERIFY(sim.start());
+
+        FlashJobConfig job;
+        job.bootBinPath = bootPath; job.fsblElfPath = fsblPath;
+        job.bootBinSize = 4096; job.bootBinCrc32 = 0;
+        job.useExternalTclEndpoint = true; job.externalTclPort = sim.port();
+        job.pollIntervalMs = 10;
+
+        QString summary;
+        QVERIFY(!runJob(job, &summary));
+        QVERIFY2(summary.contains(QLatin1String("K26_BOARD_POWER_OFF")), qPrintable(summary));
+        QCOMPARE(sim.forceJtagCallCount(), 0);
     }
 };
 

@@ -6,7 +6,7 @@ This document is the authoritative entry point for any AI coding agent (Antigrav
 
 ## 1. Project Mission & Non-Negotiable Constraints
 
-**Goal:** Maintain a standalone Windows 10/11 (x64) **C++17 + Qt 6 Widgets** desktop application that flashes AMD/Xilinx **Kria K26 SOM / KV260** onboard 512 Mb (64 MB) QSPI NOR Flash (`MT25QU512` / `MT25QL512`) via USB JTAG/UART **without installing Vivado or Vitis**.
+**Goal:** Maintain a standalone Windows 10/11 (x64) **C++17 + Qt 6 Widgets** desktop application that flashes AMD/Xilinx **Kria K26 SOM / KV260** onboard **512 Mb (64 MB) QSPI NOR Flash** (`MT25QU512` / `MT25QL512`, offset `0x00200000`) AND Production **K26C/K26I 16 GB Onboard eMMC** (`SD0 0xFF160000`, 1.8V 8-bit, MBR + FAT32 Partition 1 `/BOOT.BIN` at `LBA 3144`) via USB JTAG/UART with **automatic hardware Boot Mode detection** (`CRL_APB.BOOT_MODE_POR 0xFF5E0204`), **Board Power OFF protection (`K26_BOARD_POWER_OFF`)**, and **target mismatch blocking on Start Flash** — **without installing Vivado or Vitis**.
 
 **Hard Constraints (NEVER Violate):**
 1. **NO `pmufw.elf` flow:** The team explicitly does not use PMUFW in this flow. Flashing uses only `BOOT.bin` + `fsbl.elf` (Cortex-A53 AArch64 Non-Secure) bundled inside a `.flash` package.
@@ -28,31 +28,38 @@ This document is the authoritative entry point for any AI coding agent (Antigrav
 ```text
 LoadCode2CPU/
 ├── CMakeLists.txt                   # Builds k26flasher_core, k26flasher_ui (AUTOUIC), K26Flasher.exe, CTest
-├── target_flasher/                  # Bare-metal AArch64 QSPI flasher executed in OCM (0xFFFC0000)
+├── target_flasher/                  # Bare-metal AArch64 QSPI & eMMC flashers executed in OCM (0xFFFC0000)
 │   ├── linker.ld                    # OCM layout + 4 KB page alignment (-z max-page-size=0x1000)
-│   ├── Makefile                     # Compiles with aarch64-none-elf-gcc (-Wall -Wextra -Werror)
-│   ├── bin/k26_qspi_flasher.elf     # Prebuilt ~10.7 KB ELF embedded into K26Flasher.exe via Qt RCC
+│   ├── Makefile                     # Compiles BOTH ELFs with aarch64-none-elf-gcc (-mstrict-align -Wall -Wextra -Werror)
+│   ├── bin/k26_qspi_flasher.elf     # Prebuilt ~10.8 KB QSPI ELF embedded into K26Flasher.exe via Qt RCC
+│   ├── bin/k26_emmc_flasher.elf     # Prebuilt ~11.8 KB eMMC ELF embedded into K26Flasher.exe via Qt RCC
 │   └── src/
 │       ├── start.S                  # EL3/EL2/EL1 startup, double D-cache clean+invalidate, stack setup
-│       ├── mailbox.h                # Shared OCM Mailbox ABI (0xFFFD8000) & error codes (K26_ERR_*)
+│       ├── mailbox.h                # QSPI OCM Mailbox ABI ("K26F", 0xFFFE0000) & error codes (K26_ERR_*)
+│       ├── mailbox_emmc.h           # eMMC OCM Mailbox v2 ABI ("K26E", 0xFFFE0000, LBA 512B) & K26_EMMC_ERR_*
 │       ├── gqspi.h / gqspi.c        # ZynqMP GQSPI driver (0xFF0F0100) + K26_HOST_TEST MMIO hook
 │       ├── qspi_nor.h / qspi_nor.c  # Micron 4-byte NOR driver, soft reset, BP unlock (0x7C), FSR check
+│       ├── sdhci.h / sdhci.c        # ZynqMP SD0 Arasan SDHCI 3.0 driver (0xFF160000, 1.8V 8-bit PIO) + K26_HOST_TEST
+│       ├── emmc.h / emmc.c          # JEDEC eMMC 5.1 driver, EXT_CSD[179]=0x00 auto-clear, CMD25/18/35-38, WP check
 │       ├── crc32.h / crc32.c        # IEEE 802.3 CRC32 (matches host FirmwareValidator)
-│       └── main.c                   # Mailbox command loop (INIT, ERASE, PROGRAM, VERIFY)
+│       ├── main.c                   # QSPI mailbox command loop (INIT, ERASE, PROGRAM, VERIFY)
+│       └── main_emmc.c              # eMMC mailbox command loop (INIT, ERASE, PROGRAM, VERIFY)
 ├── openocd/scripts/
-│   ├── interface_kv260_ft4232h.cfg  # FT4232H (0403:6011) Channel A JTAG
+│   ├── interface_kv260_ft4232h.cfg  # FT4232H (0403:6011) Channel A JTAG (ftdi layout_init 0x0008 0x002b)
 │   ├── interface_ft2232h.cfg        # FT2232H (0403:6010) Channel A JTAG
 │   ├── target_k26_zynqmp.cfg        # XCK26 DAP + AXI MEM-AP + deferred Cortex-A53 #0
-│   └── k26_procs.tcl                # k26_probe_jtag, k26_force_jtag_boot, k26_load_and_run_fsbl,
-│                                    # k26_load_and_run_flasher (CPU0-only reset), k26_restore_qspi_boot
+│   └── k26_procs.tcl                # k26_is_valid_xilinx_id, k26_probe_jtag (K26_BOARD_POWER_OFF guard),
+│                                    # k26_force_jtag_boot, k26_load_and_run_fsbl, k26_load_and_run_flasher,
+│                                    # k26_restore_qspi_boot (0x2100), k26_restore_emmc_boot (0x6100)
 ├── src/
 │   ├── main.cpp                     # SingleInstanceGuard, Fusion + VS Code Dark+ QPalette, MainWindow
-│   ├── resources/                   # resources.qrc (k26_qspi_flasher.elf + app.ico), ui_theme.qrc, theme.qss, app.rc
+│   ├── resources/                   # resources.qrc (both ELFs + app.ico), ui_theme.qrc, theme.qss, app.rc
 │   ├── core/
-│   │   ├── FlashPackage.h/.cpp      # .flash CNG AES-256-GCM + PBKDF2-HMAC-SHA256 + tar.exe + RAII wipe
-│   │   ├── FirmwareValidator.h/.cpp # BOOT.bin XLNX/size/CRC32 & ELF64 AArch64 validator
-│   │   ├── FlashController.h/.cpp   # 8-step state machine, Full/Verify-Only/Erase-Only, 2x CRC retry,
-│   │   │                            # Test JTAG, SleepGuard, friendly operator error hints
+│   │   ├── FlashPackage.h/.cpp      # .flash CNG AES-256-GCM + PBKDF2-HMAC-SHA256 + manifest.target (qspi|emmc) + RAII wipe
+│   │   ├── Fat32BootImageBuilder.*  # Pure C++17 MBR (LBA 0) + 260 MB FAT32 (66,424 clusters) + /BOOT.BIN @ LBA 3144
+│   │   ├── FirmwareValidator.h/.cpp # BOOT.bin XLNX/size (64 MB QSPI / 250 MB eMMC)/CRC32 & ELF64 AArch64 validator
+│   │   ├── FlashController.h/.cpp   # Unified 8-step QSPI/eMMC router, Connect silicon probe, K26_BOARD_POWER_OFF,
+│   │   │                            # Step 1 mismatch double-defense, 2x CRC retry, SleepGuard, friendly hints
 │   │   ├── OpenOcdClient.h/.cpp     # Ephemeral-port OpenOCD process manager & \x1a Tcl RPC client
 │   │   ├── FtdiProfile.h/.cpp       # FTDI preset config & portable runtime path resolver (AppPaths)
 │   │   ├── DriverHelper.h/.cpp      # SetupAPI USB probe, wdi-simple Interface 0 installer, Zadig fallback

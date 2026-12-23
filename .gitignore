@@ -13,7 +13,7 @@ aqtinstall.log
 *.tmp
 *.bak
 
-# Compiled binaries & raw firmware images (keep only the 10 KB embedded flasher ELF)
+# Compiled binaries & raw firmware images (keep only embedded bare-metal flasher ELFs)
 *.o
 *.obj
 *.a
@@ -23,6 +23,7 @@ aqtinstall.log
 *.elf
 *.flash
 !target_flasher/bin/k26_qspi_flasher.elf
+!target_flasher/bin/k26_emmc_flasher.elf
 
 # IDEs, editors, and OS metadata
 .vscode/

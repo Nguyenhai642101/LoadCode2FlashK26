@@ -4,7 +4,8 @@
     Packs a folder containing BOOT.bin and fsbl.elf into an AES-256-GCM encrypted .flash package
     using Windows native CNG (bcrypt.dll) and tar.exe (zero external dependencies).
 .EXAMPLE
-    .\scripts\pack_flash.ps1 -InputDir .\release_v1.2 -OutputFile .\K26_v1.2.flash -Version "1.2.0"
+    .\scripts\pack_flash.ps1 -InputDir .\release_v1.2 -OutputFile .\K26_v1.2.flash -Version "1.2.0" -Target qspi
+    .\scripts\pack_flash.ps1 -InputDir .\release_emmc -OutputFile .\K26_eMMC_v1.2.flash -Version "1.2.0" -Target emmc
 #>
 [CmdletBinding()]
 param(
@@ -15,6 +16,9 @@ param(
     [string]$OutputFile = "",
 
     [string]$Version = "",
+
+    [ValidateSet("qspi", "emmc")]
+    [string]$Target = "qspi",
 
     [string]$Password = "Tldk01#K1",
 
@@ -198,6 +202,7 @@ try {
 
     $ManifestObj = [ordered]@{
         version      = if ([string]::IsNullOrWhiteSpace($Version)) { Split-Path -Leaf $InputDirFull } else { $Version }
+        target       = $Target.ToLowerInvariant()
         buildDate    = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
         bootBin      = "BOOT.bin"
         fsblElf      = "fsbl.elf"
@@ -225,6 +230,7 @@ try {
     $OutSha256 = (Get-FileHash -Path $OutputFileFull -Algorithm SHA256).Hash
     Write-Host "=== K26 .flash Package Created Successfully ==="
     Write-Host "Output File: $OutputFileFull ($($Encrypted.Length) bytes)"
+    Write-Host "Target Media: $($Target.ToUpperInvariant())"
     Write-Host "BOOT.bin:    $($BootFile.Name) ($($BootFile.Length) B | MD5: $BootMd5)"
     Write-Host "fsbl.elf:    $($FsblFile.Name) ($($FsblFile.Length) B | MD5: $FsblMd5)"
     Write-Host "Package MD5: $OutMd5"

@@ -251,6 +251,102 @@ private slots:
         QVERIFY(second.tryLock());
         second.unlock();
     }
+
+    void testTargetMediaQspiEmmcAndLegacyCompatibility()
+    {
+        const QString repoRoot = findRepoRoot();
+        const QString packScript = QDir(repoRoot).filePath(QStringLiteral("scripts/pack_flash.ps1"));
+        QVERIFY(QFileInfo::exists(packScript));
+
+        QTemporaryDir work;
+        QVERIFY(work.isValid());
+        const QString srcDir = work.filePath(QStringLiteral("src"));
+        QDir().mkpath(srcDir);
+        {
+            QFile f(QDir(srcDir).filePath(QStringLiteral("BOOT.bin"))); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(makeValidBootBin(4096));
+            QFile g(QDir(srcDir).filePath(QStringLiteral("fsbl.elf"))); QVERIFY(g.open(QIODevice::WriteOnly)); g.write(makeValidAarch64Elf());
+        }
+
+        /* 1. PowerShell pack_flash.ps1 -Target qspi */
+        const QString qspiPkg = work.filePath(QStringLiteral("k26_qspi.flash"));
+        {
+            QProcess ps;
+            ps.start(QStringLiteral("powershell"),
+                     {QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+                      QStringLiteral("-File"), packScript,
+                      QStringLiteral("-InputDir"), srcDir,
+                      QStringLiteral("-OutputFile"), qspiPkg,
+                      QStringLiteral("-Version"), QStringLiteral("2.0.0"),
+                      QStringLiteral("-Target"), QStringLiteral("qspi")});
+            QVERIFY(ps.waitForFinished(30000));
+            QCOMPARE(ps.exitCode(), 0);
+        }
+        const FlashPackageInfo qspiInfo = FlashPackage::inspectPackage(qspiPkg);
+        QVERIFY2(qspiInfo.valid, qPrintable(qspiInfo.errorMessage));
+        QCOMPARE(qspiInfo.targetMedia, FlashTargetMedia::Qspi);
+
+        /* 2. PowerShell pack_flash.ps1 -Target emmc */
+        const QString emmcPkg = work.filePath(QStringLiteral("k26_emmc.flash"));
+        {
+            QProcess ps;
+            ps.start(QStringLiteral("powershell"),
+                     {QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+                      QStringLiteral("-File"), packScript,
+                      QStringLiteral("-InputDir"), srcDir,
+                      QStringLiteral("-OutputFile"), emmcPkg,
+                      QStringLiteral("-Version"), QStringLiteral("2.0.0"),
+                      QStringLiteral("-Target"), QStringLiteral("emmc")});
+            QVERIFY(ps.waitForFinished(30000));
+            QCOMPARE(ps.exitCode(), 0);
+        }
+        QString auditDir;
+        const FlashPackageInfo eInfo = FlashPackage::inspectPackage(emmcPkg, QByteArray(), &auditDir);
+        QVERIFY2(eInfo.valid, qPrintable(eInfo.errorMessage));
+        QCOMPARE(eInfo.targetMedia, FlashTargetMedia::Emmc);
+        QVERIFY(!QFileInfo::exists(auditDir));
+
+        /* 3. C++ createPackageFromFolder with FlashTargetMedia::Emmc */
+        const QString cppEmmcPkg = work.filePath(QStringLiteral("cpp_emmc.flash"));
+        QString err;
+        QVERIFY2(FlashPackage::createPackageFromFolder(srcDir, cppEmmcPkg, QByteArray(), QStringLiteral("2.5.0"),
+                                                       &err, FlashTargetMedia::Emmc), qPrintable(err));
+        const FlashPackageInfo ceInfo = FlashPackage::inspectPackage(cppEmmcPkg);
+        QVERIFY(ceInfo.valid);
+        QCOMPARE(ceInfo.targetMedia, FlashTargetMedia::Emmc);
+
+        /* 4. Legacy package with NO "target" key in manifest.json defaults to Qspi */
+        const QString legacyDir = work.filePath(QStringLiteral("legacy"));
+        QDir().mkpath(legacyDir);
+        QFile::copy(QDir(srcDir).filePath(QStringLiteral("BOOT.bin")), QDir(legacyDir).filePath(QStringLiteral("BOOT.bin")));
+        QFile::copy(QDir(srcDir).filePath(QStringLiteral("fsbl.elf")), QDir(legacyDir).filePath(QStringLiteral("fsbl.elf")));
+        {
+            QFile mf(QDir(legacyDir).filePath(QStringLiteral("manifest.json")));
+            QVERIFY(mf.open(QIODevice::WriteOnly));
+            mf.write("{\"version\":\"1.0.0\",\"buildDate\":\"2026-01-01\"}");
+        }
+        const QString legacyTar = work.filePath(QStringLiteral("legacy.tar.gz"));
+        {
+            QProcess tp;
+            tp.start(FlashPackage::resolveTarExecutable(),
+                     {QStringLiteral("-czf"), QDir::toNativeSeparators(legacyTar),
+                      QStringLiteral("-C"), QDir::toNativeSeparators(legacyDir),
+                      QStringLiteral("BOOT.bin"), QStringLiteral("fsbl.elf"), QStringLiteral("manifest.json")});
+            QVERIFY(tp.waitForFinished(30000));
+            QCOMPARE(tp.exitCode(), 0);
+        }
+        QFile tf(legacyTar);
+        QVERIFY(tf.open(QIODevice::ReadOnly));
+        const QByteArray tarBytes = tf.readAll();
+        QByteArray encBytes;
+        QVERIFY(FlashPackage::encryptBytes(tarBytes, FlashPackage::defaultTeamPassword(), &encBytes, &err));
+        const QString legacyPkg = work.filePath(QStringLiteral("legacy_qspi.flash"));
+        {
+            QFile of(legacyPkg); QVERIFY(of.open(QIODevice::WriteOnly)); of.write(encBytes);
+        }
+        const FlashPackageInfo legInfo = FlashPackage::inspectPackage(legacyPkg);
+        QVERIFY2(legInfo.valid, qPrintable(legInfo.errorMessage));
+        QCOMPARE(legInfo.targetMedia, FlashTargetMedia::Qspi);
+    }
 };
 
 QTEST_MAIN(TestFlashPackage)

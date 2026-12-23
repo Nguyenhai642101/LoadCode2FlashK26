@@ -94,7 +94,7 @@ bool FirmwareValidator::computeFileCrc32(const QString &filePath, uint32_t *outC
     return true;
 }
 
-BootBinValidation FirmwareValidator::validateBootBin(const QString &filePath)
+BootBinValidation FirmwareValidator::validateBootBin(const QString &filePath, qint64 maxSizeBytes)
 {
     BootBinValidation res;
     if (filePath.isEmpty()) {
@@ -113,8 +113,11 @@ BootBinValidation FirmwareValidator::validateBootBin(const QString &filePath)
         res.message = QStringLiteral("BOOT.bin is empty (0 bytes).");
         return res;
     }
-    if (res.fileSize > kMaxQspiSizeBytes) {
-        res.message = QStringLiteral("File exceeds K26 QSPI capacity (64 MB max, got %1 MB).")
+    const qint64 limitBytes = (maxSizeBytes > 0) ? maxSizeBytes : kMaxQspiSizeBytes;
+    if (res.fileSize > limitBytes) {
+        const qint64 limitMb = limitBytes / (1024LL * 1024LL);
+        res.message = QStringLiteral("File exceeds target capacity (%1 MB max, got %2 MB).")
+                          .arg(limitMb)
                           .arg(static_cast<double>(res.fileSize) / (1024.0 * 1024.0), 0, 'f', 2);
         return res;
     }
@@ -220,7 +223,7 @@ FsblValidation FirmwareValidator::validateFsblElf(const QString &filePath)
     return res;
 }
 
-FolderScanResult FirmwareValidator::scanFolder(const QString &folderPath)
+FolderScanResult FirmwareValidator::scanFolder(const QString &folderPath, qint64 maxBootBinBytes)
 {
     FolderScanResult result;
     result.folderPath = folderPath;
@@ -266,7 +269,7 @@ FolderScanResult FirmwareValidator::scanFolder(const QString &folderPath)
         result.fsblElfPath = allElfs.first();
     }
 
-    result.bootBin = validateBootBin(result.bootBinPath);
+    result.bootBin = validateBootBin(result.bootBinPath, maxBootBinBytes);
     result.fsbl = validateFsblElf(result.fsblElfPath);
     return result;
 }

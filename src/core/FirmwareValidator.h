@@ -34,12 +34,13 @@ struct FolderScanResult {
 
 class FirmwareValidator {
 public:
-    static constexpr qint64 kMaxQspiSizeBytes = 64LL * 1024LL * 1024LL; /* 64 MB (512 Mb) */
+    static constexpr qint64 kMaxQspiSizeBytes = 64LL * 1024LL * 1024LL;        /* 64 MB (512 Mb) */
+    static constexpr qint64 kMaxEmmcBootBinSizeBytes = 250LL * 1024LL * 1024LL; /* 250 MB FAT32 partition limit */
 
     static uint32_t computeCrc32(const QByteArray &data);
     static bool computeFileCrc32(const QString &filePath, uint32_t *outCrc, QString *outError = nullptr);
 
-    static BootBinValidation validateBootBin(const QString &filePath);
+    static BootBinValidation validateBootBin(const QString &filePath, qint64 maxSizeBytes = kMaxQspiSizeBytes);
     static FsblValidation validateFsblElf(const QString &filePath);
-    static FolderScanResult scanFolder(const QString &folderPath);
+    static FolderScanResult scanFolder(const QString &folderPath, qint64 maxBootBinBytes = kMaxQspiSizeBytes);
 };

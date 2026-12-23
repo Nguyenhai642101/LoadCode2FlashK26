@@ -46,11 +46,25 @@
 namespace {
 
 /* Unified VS Code signature blue callout style shared identically across
- * Test JTAG PASS, Flash In Progress, Flash PASS, Verify-Only PASS, Erase-Only PASS */
+ * Connect PASS, Test JTAG PASS, Flash In Progress, Flash PASS, Verify-Only PASS, Erase-Only PASS */
 QString vsCodeBlueBannerStyle()
 {
     return QStringLiteral(
         "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
+        "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;");
+}
+
+QString vsCodeErrorBannerStyle()
+{
+    return QStringLiteral(
+        "background: #3A1D1D; color: #FFFFFF; border: 1px solid #BE1100; border-left: 3px solid #F14C4C; "
+        "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;");
+}
+
+QString vsCodeWarningBannerStyle()
+{
+    return QStringLiteral(
+        "background: #382A14; color: #FFE3A8; border: 1px solid #CCA700; border-left: 3px solid #E2C08D; "
         "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;");
 }
 
@@ -83,6 +97,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_controller, &FlashController::flashHistoryReady, this, &MainWindow::onFlashHistoryReady);
     connect(m_controller, &FlashController::flashFinished, this, &MainWindow::onFlashFinished);
     connect(m_controller, &FlashController::jtagTestFinished, this, &MainWindow::onJtagTestFinished);
+    connect(m_controller, &FlashController::connectProbeFinished, this, &MainWindow::onConnectProbeFinished);
+    connect(m_controller, &FlashController::detectedBootModeUpdated, this, &MainWindow::onDetectedBootModeUpdated);
+    connect(m_controller, &FlashController::boardPowerOffDetected, this, &MainWindow::onBoardPowerOffDetected);
     connect(m_workerThread, &QThread::finished, m_controller, &QObject::deleteLater);
 
     m_workerThread->start();
@@ -99,6 +116,7 @@ MainWindow::MainWindow(QWidget *parent)
     loadSettings();
     refreshComPortList(m_config.uartPortName);
     probeJtagAndUpdateBanner(false);
+    updateTargetDisplayAndMenus();
     updateActionButtons();
 }
 
@@ -140,7 +158,11 @@ void MainWindow::setJtagConnectedForTest(bool connected, JtagDriverState jtagSta
         ui->driverAlertBar->setVisible(true);
     }
     m_connected = connected;
+    if (!connected) {
+        clearDetectedBootMode();
+    }
     updateConnectionBadge();
+    updateTargetDisplayAndMenus();
     updateActionButtons();
 }
 
@@ -152,6 +174,11 @@ bool MainWindow::isDriverAlertVisible() const
 QString MainWindow::connectionStatusText() const
 {
     return (ui && ui->connStatusBadge) ? ui->connStatusBadge->text() : QString();
+}
+
+QString MainWindow::targetStripText() const
+{
+    return (ui && ui->targetStripLabel) ? ui->targetStripLabel->text() : QString();
 }
 
 QString MainWindow::flashPackageDisplayName() const
@@ -184,9 +211,10 @@ bool MainWindow::loadFlashPackage(const QString &flashPath, bool showErrorDialog
         m_flashPkg = FlashPackageInfo{};
         ui->pkgEdit->clear();
         updatePackageDisplay();
+        updateTargetDisplayAndMenus();
         updateActionButtons();
 
-        if (showErrorDialog) {
+        if (showErrorDialog && !m_suppressPopupsForTest) {
             QMessageBox::warning(
                 this,
                 QStringLiteral("Invalid Firmware Package"),
@@ -197,10 +225,12 @@ bool MainWindow::loadFlashPackage(const QString &flashPath, bool showErrorDialog
     }
 
     m_flashPkg = info;
-    /* Display ONLY package filename — never expose any internal/temp paths */
+    /* Display ONLY package filename — never expose any internal/temp paths.
+     * Deliberately do NOT raise a target mismatch error here; mismatch is checked on Start Flash. */
     ui->pkgEdit->setText(m_flashPkg.packageFileName);
     ui->pkgEdit->setToolTip(QDir::toNativeSeparators(m_flashPkg.packagePath));
     updatePackageDisplay();
+    updateTargetDisplayAndMenus();
     updateActionButtons();
     return true;
 }
@@ -217,9 +247,24 @@ void MainWindow::setTestTclEndpoint(quint16 port, const QString &flasherElfOverr
     m_testPollIntervalMs = qMax(10, pollIntervalMs);
 }
 
+void MainWindow::triggerConnectButtonForTest()
+{
+    onToggleConnect();
+}
+
+void MainWindow::triggerStartFlashButtonForTest()
+{
+    onStartFlash();
+}
+
 void MainWindow::startOperationForTest(FlashOperationMode mode, uint32_t eraseLengthBytes)
 {
-    launchQspiOperation(mode, eraseLengthBytes);
+    launchFlashOperation(mode, eraseLengthBytes, 0U);
+}
+
+void MainWindow::startEmmcEraseForTest(uint32_t eraseLengthSectors)
+{
+    launchFlashOperation(FlashOperationMode::EraseOnly, 0U, eraseLengthSectors);
 }
 
 void MainWindow::startTestJtagForTest()
@@ -249,7 +294,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (m_flashing) {
         const auto ans = QMessageBox::question(
             this, QStringLiteral("Operation In Progress"),
-            QStringLiteral("A QSPI flash operation is currently active. Abort and exit?"),
+            QStringLiteral("A flash operation is currently active. Abort and exit?"),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (ans != QMessageBox::Yes) {
             event->ignore();
@@ -271,7 +316,7 @@ bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, qintptr
             if (ev == DBT_DEVICEARRIVAL ||
                 ev == DBT_DEVICEREMOVECOMPLETE ||
                 ev == DBT_DEVNODES_CHANGED) {
-                if (m_usbHotplugTimer && !m_flashing && !m_testingJtag) {
+                if (m_usbHotplugTimer && !m_flashing && !m_testingJtag && !m_probingConnect) {
                     m_usbHotplugTimer->start();
                 }
             }
@@ -333,9 +378,9 @@ void MainWindow::setupStatusBar()
     sb->setSizeGripEnabled(false);
     sb->setFixedHeight(24);
 
-    m_statusLeftLbl = new QLabel(QStringLiteral("  K26 SOM QSPI Flasher  |  XCK26 QSPI (Offset 0x200000)"), sb);
+    m_statusLeftLbl = new QLabel(QStringLiteral("  K26 SOM Flasher  |  Auto-Detect QSPI / eMMC"), sb);
     m_statusLeftLbl->setObjectName(QStringLiteral("statusBarLabel"));
-    m_statusRightLbl = new QLabel(QStringLiteral("USB Hot-Plug: Auto  |  QSPI 512 Mb (64 MB)  |  Auto-Verify: CRC32  "), sb);
+    m_statusRightLbl = new QLabel(QStringLiteral("USB Hot-Plug: Auto  |  QSPI 512 Mb / eMMC 16 GB  |  Auto-Verify: CRC32  "), sb);
     m_statusRightLbl->setObjectName(QStringLiteral("statusBarLabel"));
 
     sb->addWidget(m_statusLeftLbl);
@@ -371,6 +416,42 @@ void MainWindow::saveSettings()
         m_config.uartPortName = portData;
     }
     AppSettings::save(m_config);
+}
+
+void MainWindow::clearDetectedBootMode()
+{
+    m_bootModeDetected = false;
+    m_boardPowerOff = false;
+    m_detectedBootPor = 0U;
+    m_detectedBootMode = DetectedBootMode::Unknown;
+    m_detectedIdcodeHex.clear();
+}
+
+void MainWindow::applyDetectedBootMode(DetectedBootMode mode, uint32_t bootPorReg, const QString &idcodeHex)
+{
+    m_bootModeDetected = true;
+    m_boardPowerOff = false;
+    m_detectedBootMode = mode;
+    m_detectedBootPor = bootPorReg;
+    if (!idcodeHex.isEmpty()) {
+        m_detectedIdcodeHex = idcodeHex;
+    }
+}
+
+FlashTargetMedia MainWindow::activeUiTargetMedia() const
+{
+    if (m_bootModeDetected) {
+        if (m_detectedBootMode == DetectedBootMode::Emmc) {
+            return FlashTargetMedia::Emmc;
+        }
+        if (m_detectedBootMode == DetectedBootMode::Qspi) {
+            return FlashTargetMedia::Qspi;
+        }
+    }
+    if (m_flashPkg.valid) {
+        return m_flashPkg.targetMedia;
+    }
+    return FlashTargetMedia::Qspi;
 }
 
 void MainWindow::refreshComPortList(const QString &preferredPort)
@@ -415,7 +496,7 @@ void MainWindow::refreshComPortList(const QString &preferredPort)
 
 void MainWindow::onPortDropdownAboutToShow()
 {
-    if (m_connected || m_flashing || m_testingJtag) {
+    if (m_connected || m_flashing || m_testingJtag || m_probingConnect) {
         return;
     }
     ++m_portRefreshCount;
@@ -426,7 +507,7 @@ void MainWindow::onPortDropdownAboutToShow()
 
 void MainWindow::onUsbDeviceChanged()
 {
-    if (m_flashing || m_testingJtag) {
+    if (m_flashing || m_testingJtag || m_probingConnect) {
         return;
     }
 
@@ -441,9 +522,10 @@ void MainWindow::onUsbDeviceChanged()
             }
         }
         if (!stillPresent) {
-            appendLog(QStringLiteral("[USB] Cable unplugged — %1 removed, closing UART session cleanly.").arg(activePort), true);
+            appendLog(QStringLiteral("[USB] Cable unplugged — %1 removed, closing UART session & clearing cached Boot Mode.").arg(activePort), true);
             ui->uartMonitor->disconnectPort();
             m_connected = false;
+            clearDetectedBootMode();
         }
     }
 
@@ -454,9 +536,15 @@ void MainWindow::onUsbDeviceChanged()
     refreshComPortList(keepPort);
     probeJtagAndUpdateBanner(false);
 
-    if (m_connected && m_lastJtagProbe.state != JtagDriverState::ReadyWinUsb &&
-        !(ui->uartMonitor && ui->uartMonitor->isConnected())) {
+    if (m_connected && m_lastJtagProbe.state != JtagDriverState::ReadyWinUsb) {
+        if (ui->uartMonitor && ui->uartMonitor->isConnected()) {
+            ui->uartMonitor->disconnectPort();
+        }
         m_connected = false;
+        clearDetectedBootMode();
+    } else if (prevState != m_lastJtagProbe.state) {
+        /* USB JTAG arrived or departed — drop any stale power-off / boot-mode cache */
+        clearDetectedBootMode();
     }
 
     if (prevState != m_lastJtagProbe.state) {
@@ -465,11 +553,20 @@ void MainWindow::onUsbDeviceChanged()
     }
 
     updateConnectionBadge();
+    updateTargetDisplayAndMenus();
     updateActionButtons();
 }
 
 void MainWindow::probeJtagAndUpdateBanner(bool showPopupIfMissing)
 {
+    if (m_testTclPort != 0) {
+        m_lastJtagProbe.state = JtagDriverState::ReadyWinUsb;
+        m_lastJtagProbe.summaryText = QStringLiteral("FT4232H Interface 0 (WinUSB Ready)");
+        ui->driverAlertBar->setVisible(false);
+        updateConnectionBadge();
+        return;
+    }
+
     m_lastJtagProbe = DriverHelper::probeFtdiJtagDriver(m_config.ftdi.expectedPid());
 
     const bool jtagReady = (m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb);
@@ -484,7 +581,7 @@ void MainWindow::probeJtagAndUpdateBanner(bool showPopupIfMissing)
                 "JTAG port not detected — connect K26 USB cable or click 'Install JTAG Driver' for Interface 0 setup."));
         }
         ui->driverAlertBar->setVisible(true);
-        if (showPopupIfMissing) {
+        if (showPopupIfMissing && !m_suppressPopupsForTest) {
             showMissingDriverPopup();
         }
     }
@@ -493,6 +590,9 @@ void MainWindow::probeJtagAndUpdateBanner(bool showPopupIfMissing)
 
 void MainWindow::showMissingDriverPopup()
 {
+    if (m_suppressPopupsForTest) {
+        return;
+    }
     QMessageBox box(this);
     box.setIcon(QMessageBox::Warning);
     box.setWindowTitle(QStringLiteral("JTAG Driver Required"));
@@ -518,15 +618,87 @@ void MainWindow::showMissingDriverPopup()
 
 void MainWindow::onToggleConnect()
 {
+    if (m_flashing || m_testingJtag || m_probingConnect) {
+        return;
+    }
+
     if (m_connected) {
         ui->uartMonitor->disconnectPort();
         m_connected = false;
+        clearDetectedBootMode();
+        ui->checklist->resetAll();
+        ui->progressBar->setValue(0);
+        ui->phaseLabel->setText(QStringLiteral("Idle"));
+        ui->metricsLabel->clear();
+        appendLog(QStringLiteral("[Connect] Disconnected — cleared cached Boot Mode (next Connect will re-detect from hardware)."), false);
+        ui->resultBanner->setText(QStringLiteral("Disconnected — Connect device to auto-detect hardware Boot Mode (QSPI / eMMC)"));
+        ui->resultBanner->setStyleSheet(QStringLiteral(
+            "background: #252526; color: #E0E0E0; border: 1px solid #3E3E42; border-left: 3px solid #007ACC; "
+            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
         updateConnectionBadge();
+        updateTargetDisplayAndMenus();
         updateActionButtons();
         return;
     }
 
     probeJtagAndUpdateBanner(false);
+    const bool jtagDriverReady = (m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb) ||
+                                 (m_testTclPort != 0) ||
+                                 (m_config.ftdi.preset == FtdiPreset::CustomCfg);
+    if (!jtagDriverReady) {
+        showMissingDriverPopup();
+        return;
+    }
+
+    /* Probe real XCK26 silicon power (IDCODE + CSU_IDCODE) & Boot Mode (0xFF5E0204) in background
+     * BEFORE marking m_connected = true so unpowered USB-bus-powered FTDI boards are caught cleanly. */
+    m_probingConnect = true;
+    clearDetectedBootMode();
+    ui->resultBanner->setText(QStringLiteral("Probing K26 JTAG & detecting hardware Boot Mode..."));
+    ui->resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
+    updateConnectionBadge();
+    updateTargetDisplayAndMenus();
+    updateActionButtons();
+
+    FlashJobConfig job;
+    job.ftdi = m_config.ftdi;
+    if (m_testTclPort != 0) {
+        job.useExternalTclEndpoint = true;
+        job.externalTclPort = m_testTclPort;
+    }
+    QMetaObject::invokeMethod(m_controller, "probeBootModeOnConnect", Qt::QueuedConnection,
+                              Q_ARG(FlashJobConfig, job));
+}
+
+void MainWindow::onConnectProbeFinished(bool success, bool boardPowerOff, const QString &idcodeHex,
+                                        uint32_t bootPorReg, const QString &detail)
+{
+    m_probingConnect = false;
+
+    if (!success) {
+        m_connected = false;
+        clearDetectedBootMode();
+        m_boardPowerOff = boardPowerOff;
+
+        if (boardPowerOff) {
+            ui->resultBanner->setText(QStringLiteral(
+                "BOARD POWER OFF — USB JTAG cable detected, but K26 SOM has no power (12V OFF). Turn ON board power and click Connect again."));
+            ui->resultBanner->setStyleSheet(vsCodeWarningBannerStyle());
+        } else {
+            ui->resultBanner->setText(QStringLiteral("CONNECT FAILED — %1").arg(detail.section(QLatin1Char('\n'), 0, 0)));
+            ui->resultBanner->setStyleSheet(vsCodeErrorBannerStyle());
+        }
+
+        updateConnectionBadge();
+        updateTargetDisplayAndMenus();
+        updateActionButtons();
+        return;
+    }
+
+    /* Real XCK26 silicon responded -> finalize Connect, open UART (if COM selected), lock PortComboBox */
+    const DetectedBootMode hwMode = FlashController::parseBootModePor(bootPorReg);
+    applyDetectedBootMode(hwMode, bootPorReg, idcodeHex);
+    m_connected = true;
 
     const QString selectedPort = ui->portCombo->currentData().toString();
     QString uartErr;
@@ -538,26 +710,51 @@ void MainWindow::onToggleConnect()
         }
     }
 
-    const bool jtagReady = (m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb);
-    m_connected = (uartOk || jtagReady);
+    const QString bootModeText = FlashController::describeBootModePor(bootPorReg);
+    if (uartOk) {
+        appendLog(QStringLiteral("[Connect] Connected to %1 (%2 8N1) | XCK26 %3 | Boot Mode: %4")
+                      .arg(selectedPort).arg(m_config.uartBaudRate).arg(idcodeHex, bootModeText), false);
+    } else {
+        appendLog(QStringLiteral("[Connect] Connected JTAG | XCK26 %1 | Boot Mode: %2 (no UART COM opened)")
+                      .arg(idcodeHex, bootModeText), false);
+    }
 
+    ui->resultBanner->setText(QStringLiteral("Connected — XCK26 %1  |  Detected Boot Mode: %2  — Ready to flash")
+                                  .arg(idcodeHex, bootModeText));
+    ui->resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
+
+    /* Note: deliberately do NOT show any .flash target mismatch warning on Connect.
+     * Target mismatch is checked strictly when clicking Start Flash (or Verify / Erase). */
     updateConnectionBadge();
+    updateTargetDisplayAndMenus();
     updateActionButtons();
     saveSettings();
+}
 
-    if (!jtagReady) {
-        showMissingDriverPopup();
-    } else if (uartOk) {
-        appendLog(QStringLiteral("[Connect] Connected to %1 (%2 8N1) & JTAG Ready.")
-                      .arg(selectedPort).arg(m_config.uartBaudRate), false);
-    } else {
-        appendLog(QStringLiteral("[Connect] JTAG Ready (no UART COM port opened)."), false);
+void MainWindow::onDetectedBootModeUpdated(int detectedModeInt, uint32_t bootPorReg, const QString &idcodeHex)
+{
+    applyDetectedBootMode(static_cast<DetectedBootMode>(detectedModeInt), bootPorReg, idcodeHex);
+    updateConnectionBadge();
+    updateTargetDisplayAndMenus();
+}
+
+void MainWindow::onBoardPowerOffDetected(const QString &reason)
+{
+    Q_UNUSED(reason);
+    if (ui->uartMonitor && ui->uartMonitor->isConnected()) {
+        ui->uartMonitor->disconnectPort();
     }
+    m_connected = false;
+    clearDetectedBootMode();
+    m_boardPowerOff = true;
+    updateConnectionBadge();
+    updateTargetDisplayAndMenus();
+    updateActionButtons();
 }
 
 void MainWindow::onTestJtag()
 {
-    if (m_flashing || m_testingJtag) {
+    if (m_flashing || m_testingJtag || m_probingConnect) {
         return;
     }
 
@@ -585,42 +782,121 @@ void MainWindow::onTestJtag()
                               Q_ARG(FlashJobConfig, job));
 }
 
+bool MainWindow::checkBootModeMatchesPackageBeforeStart(FlashOperationMode mode)
+{
+    if (!m_connected || !m_bootModeDetected) {
+        /* If not connected yet, Step 1 in FlashController will probe hardware & enforce the same check. */
+        return true;
+    }
+
+    const QString hwModeText = FlashController::describeBootModePor(m_detectedBootPor);
+    const FlashTargetMedia pkgTarget = m_flashPkg.targetMedia;
+    const QString pkgTargetLabel = flashTargetMediaLabel(pkgTarget);
+
+    if (m_detectedBootMode == DetectedBootMode::Unsupported) {
+        const QString msg = QStringLiteral(
+            "BOOT MODE UNSUPPORTED — Connected board reports %1 (expected QSPI 0x1/0x2 or eMMC 0x6).")
+            .arg(hwModeText);
+        ui->resultBanner->setText(msg);
+        ui->resultBanner->setStyleSheet(vsCodeErrorBannerStyle());
+        appendLog(QStringLiteral("[ERROR] %1").arg(msg), true);
+        if (!m_suppressPopupsForTest && m_testTclPort == 0) {
+            QMessageBox::warning(this, QStringLiteral("Unsupported Boot Mode"), msg);
+        }
+        return false;
+    }
+
+    const DetectedBootMode expectedHwMode = (pkgTarget == FlashTargetMedia::Emmc)
+                                                ? DetectedBootMode::Emmc
+                                                : DetectedBootMode::Qspi;
+    if (m_detectedBootMode != expectedHwMode) {
+        const QString requiredPhrase = (m_detectedBootMode == DetectedBootMode::Emmc)
+                                           ? QStringLiteral("an eMMC")
+                                           : QStringLiteral("a QSPI");
+        const QString opName = (mode == FlashOperationMode::VerifyOnly)
+                                   ? QStringLiteral("Verify")
+                                   : ((mode == FlashOperationMode::EraseOnly)
+                                          ? QStringLiteral("Erase")
+                                          : QStringLiteral("Flashing"));
+        const QString msg = QStringLiteral(
+            "BOOT MODE MISMATCH — Hardware detected %1, but selected package '%2' targets %3.\n"
+            "%4 blocked! Please select %5 .flash package.")
+            .arg(hwModeText, m_flashPkg.packageFileName, pkgTargetLabel, opName, requiredPhrase);
+        ui->resultBanner->setText(msg);
+        ui->resultBanner->setStyleSheet(vsCodeErrorBannerStyle());
+        appendLog(QStringLiteral("[ERROR] %1").arg(msg), true);
+        if (!m_suppressPopupsForTest) {
+            QMessageBox::warning(
+                this,
+                QStringLiteral("Target Boot Mode Mismatch"),
+                QStringLiteral("Connected K26 hardware Boot Mode does not match the selected .flash package.\n\n"
+                               "Detected Hardware Boot Mode: %1\n"
+                               "Selected Package Target: %2 (%3)\n\n"
+                               "Please select %4 .flash package before starting.")
+                    .arg(hwModeText, pkgTargetLabel, m_flashPkg.packageFileName, requiredPhrase));
+        }
+        return false;
+    }
+
+    return true;
+}
+
 void MainWindow::onVerifyFlashOnly()
 {
-    if (m_flashing || m_testingJtag) {
+    if (m_flashing || m_testingJtag || m_probingConnect) {
         return;
     }
     if (!m_flashPkg.isReadyToFlash()) {
-        QMessageBox::warning(this, QStringLiteral("Firmware Required"),
-                             QStringLiteral("Please select a valid .flash package first so CRC32 can be compared against QSPI Flash (offset 0x200000)."));
+        if (!m_suppressPopupsForTest) {
+            QMessageBox::warning(this, QStringLiteral("Firmware Required"),
+                                 QStringLiteral("Please select a valid .flash package first so CRC32 can be verified against the K26 board."));
+        }
         return;
     }
-    launchQspiOperation(FlashOperationMode::VerifyOnly);
+    if (!checkBootModeMatchesPackageBeforeStart(FlashOperationMode::VerifyOnly)) {
+        return;
+    }
+    launchFlashOperation(FlashOperationMode::VerifyOnly);
 }
 
 void MainWindow::onEraseFlashOnly()
 {
-    if (m_flashing || m_testingJtag) {
+    if (m_flashing || m_testingJtag || m_probingConnect) {
         return;
     }
     if (!m_flashPkg.isReadyToFlash()) {
-        QMessageBox::warning(this, QStringLiteral("Firmware Package Required"),
-                             QStringLiteral("Please select a valid .flash package first so the K26 QSPI controller can be initialized before erasing."));
+        if (!m_suppressPopupsForTest) {
+            QMessageBox::warning(this, QStringLiteral("Firmware Package Required"),
+                                 QStringLiteral("Please select a valid .flash package first so the K26 storage controller can be initialized before erasing."));
+        }
+        return;
+    }
+    if (!checkBootModeMatchesPackageBeforeStart(FlashOperationMode::EraseOnly)) {
         return;
     }
 
+    const bool isEmmc = (activeUiTargetMedia() == FlashTargetMedia::Emmc);
+
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Erase QSPI Flash (Offset 0x200000)"));
-    dlg.setMinimumWidth(460);
+    dlg.setWindowTitle(isEmmc ? QStringLiteral("Erase K26 Onboard eMMC (User Area)")
+                              : QStringLiteral("Erase QSPI Flash (Offset 0x200000)"));
+    dlg.setMinimumWidth(480);
     dlg.setStyleSheet(styleSheet());
 
     auto *lay = new QVBoxLayout(&dlg);
     lay->setContentsMargins(16, 16, 16, 16);
     lay->setSpacing(10);
 
-    auto *warn = new QLabel(QStringLiteral(
-        "<b>Warning:</b> This will erase the K26 SOM / KV260 QSPI Flash starting at offset <code>0x200000</code> back to <code>0xFF</code>.<br/>"
-        "The boot image region at <code>0x200000</code> will remain blank until new firmware is flashed."), &dlg);
+    auto *warn = new QLabel(
+        isEmmc
+            ? QStringLiteral(
+                  "<b>Warning:</b> This will erase the K26 SOM onboard eMMC User Data Area (SD0) via <code>CMD38</code> "
+                  "and wipe MBR (<code>LBA 0</code>) + FAT32 VBR (<code>LBA 2048</code>).<br/>"
+                  "The board will not boot from eMMC until new firmware is flashed.")
+            : QStringLiteral(
+                  "<b>Warning:</b> This will erase the K26 SOM / KV260 QSPI Flash starting at offset <code>0x200000</code> back to <code>0xFF</code>.<br/>"
+                  "The boot image region at <code>0x200000</code> will remain blank until new firmware is flashed."),
+        &dlg);
     warn->setWordWrap(true);
     warn->setStyleSheet(QStringLiteral(
         "background: #3A1D1D; color: #FFADA3; border: 1px solid #BE1100; border-radius: 3px; padding: 8px;"));
@@ -628,22 +904,33 @@ void MainWindow::onEraseFlashOnly()
 
     auto *form = new QFormLayout();
     auto *sizeCombo = new QComboBox(&dlg);
-    sizeCombo->addItem(QStringLiteral("First 16 MB from 0x200000 (Quick Test — ~20 s)"), 16U * 1024U * 1024U);
-    sizeCombo->addItem(QStringLiteral("First 32 MB from 0x200000"), 32U * 1024U * 1024U);
-    sizeCombo->addItem(QStringLiteral("All Remaining Flash from 0x200000 to End (~62 MB)"), 0U);
+    if (isEmmc) {
+        sizeCombo->addItem(QStringLiteral("First 64 MB (Quick Test — clears MBR/FAT32 + BOOT.BIN)"), 131072U);
+        sizeCombo->addItem(QStringLiteral("First 256 MB (Full FAT32 Boot Partition)"), 524288U);
+        sizeCombo->addItem(QStringLiteral("Full eMMC User Data Area (CMD38 Erase All)"), 0U);
+    } else {
+        sizeCombo->addItem(QStringLiteral("First 16 MB from 0x200000 (Quick Test — ~20 s)"), 16U * 1024U * 1024U);
+        sizeCombo->addItem(QStringLiteral("First 32 MB from 0x200000"), 32U * 1024U * 1024U);
+        sizeCombo->addItem(QStringLiteral("All Remaining Flash from 0x200000 to End (~62 MB)"), 0U);
+    }
     form->addRow(QStringLiteral("Erase Region:"), sizeCombo);
     lay->addLayout(form);
 
     auto *btns = new QDialogButtonBox(QDialogButtonBox::Cancel, &dlg);
-    QPushButton *eraseBtn = btns->addButton(QStringLiteral("Erase QSPI Flash"), QDialogButtonBox::AcceptRole);
+    QPushButton *eraseBtn = btns->addButton(isEmmc ? QStringLiteral("Erase eMMC") : QStringLiteral("Erase QSPI Flash"),
+                                            QDialogButtonBox::AcceptRole);
     eraseBtn->setObjectName(QStringLiteral("abortBtn"));
     connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     lay->addWidget(btns);
 
     if (dlg.exec() == QDialog::Accepted) {
-        const uint32_t eraseBytes = sizeCombo->currentData().toUInt();
-        launchQspiOperation(FlashOperationMode::EraseOnly, eraseBytes);
+        const uint32_t selVal = sizeCombo->currentData().toUInt();
+        if (isEmmc) {
+            launchFlashOperation(FlashOperationMode::EraseOnly, 0U, selVal);
+        } else {
+            launchFlashOperation(FlashOperationMode::EraseOnly, selVal, 0U);
+        }
     }
 }
 
@@ -655,15 +942,13 @@ void MainWindow::onJtagTestFinished(bool success, const QString &idcodeHex, cons
     if (success) {
         ui->resultBanner->setText(QStringLiteral("JTAG OK — XCK26 IDCODE %1").arg(idcodeHex));
         ui->resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
-        if (m_testTclPort == 0) {
+        if (m_testTclPort == 0 && !m_suppressPopupsForTest) {
             QMessageBox::information(this, QStringLiteral("Test JTAG — PASS"), detail);
         }
     } else {
         ui->resultBanner->setText(QStringLiteral("JTAG TEST FAILED — %1").arg(detail.section(QLatin1Char('\n'), 0, 0)));
-        ui->resultBanner->setStyleSheet(QStringLiteral(
-            "background: #3A1D1D; color: #FFFFFF; border: 1px solid #BE1100; border-left: 3px solid #F14C4C; "
-            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;"));
-        if (m_testTclPort == 0) {
+        ui->resultBanner->setStyleSheet(vsCodeErrorBannerStyle());
+        if (m_testTclPort == 0 && !m_suppressPopupsForTest) {
             QMessageBox::warning(this, QStringLiteral("Test JTAG — FAIL"), detail);
         }
     }
@@ -675,44 +960,63 @@ void MainWindow::onUartConnectionChanged(bool connected, const QString &portName
         appendLog(QStringLiteral("[UART] %1").arg(errorMsg), true);
         if (m_lastJtagProbe.state != JtagDriverState::ReadyWinUsb) {
             m_connected = false;
+            clearDetectedBootMode();
         }
     }
     Q_UNUSED(portName);
     updateConnectionBadge();
+    updateTargetDisplayAndMenus();
     updateActionButtons();
 }
 
 void MainWindow::updateConnectionBadge()
 {
-    const bool jtagReady = (m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb);
+    const bool jtagReady = (m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb) || (m_testTclPort != 0);
     const bool uartOpen = ui->uartMonitor && ui->uartMonitor->isConnected();
 
-    ui->connectBtn->setText(m_connected ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
+    ui->connectBtn->setText(m_probingConnect ? QStringLiteral("Probing...")
+                                             : (m_connected ? QStringLiteral("Disconnect") : QStringLiteral("Connect")));
     ui->connectBtn->setProperty("connected", m_connected);
     ui->connectBtn->style()->unpolish(ui->connectBtn);
     ui->connectBtn->style()->polish(ui->connectBtn);
 
-    const bool portSelectable = !m_connected && !m_flashing && !m_testingJtag;
+    const bool portSelectable = !m_connected && !m_flashing && !m_testingJtag && !m_probingConnect;
     ui->portCombo->setEnabled(portSelectable);
     if (m_connected) {
         ui->portCombo->setToolTip(QStringLiteral("COM port selection locked while connected — click Disconnect to change port"));
-    } else if (m_flashing || m_testingJtag) {
+    } else if (m_flashing || m_testingJtag || m_probingConnect) {
         ui->portCombo->setToolTip(QStringLiteral("COM port selection locked during active operation"));
     } else {
         ui->portCombo->setToolTip(QStringLiteral("Click to automatically refresh and select COM / JTAG port"));
     }
 
-    if (m_connected && jtagReady && uartOpen) {
-        ui->connStatusBadge->setText(QStringLiteral("Connected (%1) — JTAG & UART Ready")
-                                         .arg(ui->uartMonitor->connectedPortName()));
-        ui->connStatusBadge->setStyleSheet(QStringLiteral(
-            "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
-            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
+    const QString blueBadgeStyle = QStringLiteral(
+        "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
+        "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;");
+    const QString warnBadgeStyle = QStringLiteral(
+        "background: #382A14; color: #FFE3A8; border: 1px solid #CCA700; border-left: 3px solid #E2C08D; "
+        "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;");
+    const QString errBadgeStyle = QStringLiteral(
+        "background: #3A1D1D; color: #FFADA3; border: 1px solid #BE1100; border-radius: 3px; font-weight: 600;");
+
+    if (m_probingConnect) {
+        ui->connStatusBadge->setText(QStringLiteral("Probing K26 JTAG & Boot Mode..."));
+        ui->connStatusBadge->setStyleSheet(blueBadgeStyle);
+    } else if (m_boardPowerOff) {
+        ui->connStatusBadge->setText(QStringLiteral("USB JTAG OK — Board Power OFF"));
+        ui->connStatusBadge->setStyleSheet(warnBadgeStyle);
     } else if (m_connected && jtagReady) {
-        ui->connStatusBadge->setText(QStringLiteral("Connected — JTAG Ready"));
-        ui->connStatusBadge->setStyleSheet(QStringLiteral(
-            "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
-            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
+        QString modeSuffix;
+        if (m_bootModeDetected) {
+            modeSuffix = QStringLiteral(" | Boot Mode: %1").arg(FlashController::describeBootModePor(m_detectedBootPor));
+        }
+        if (uartOpen) {
+            ui->connStatusBadge->setText(QStringLiteral("Connected (%1) — JTAG%2")
+                                             .arg(ui->uartMonitor->connectedPortName(), modeSuffix));
+        } else {
+            ui->connStatusBadge->setText(QStringLiteral("Connected — JTAG Ready%1").arg(modeSuffix));
+        }
+        ui->connStatusBadge->setStyleSheet(blueBadgeStyle);
     } else if (!jtagReady) {
         if (uartOpen) {
             ui->connStatusBadge->setText(QStringLiteral("UART Connected (%1) — JTAG Driver Missing")
@@ -720,13 +1024,70 @@ void MainWindow::updateConnectionBadge()
         } else {
             ui->connStatusBadge->setText(QStringLiteral("JTAG Driver Missing / Not Detected"));
         }
-        ui->connStatusBadge->setStyleSheet(QStringLiteral(
-            "background: #3A1D1D; color: #FFADA3; border: 1px solid #BE1100; border-radius: 3px; font-weight: 600;"));
+        ui->connStatusBadge->setStyleSheet(errBadgeStyle);
     } else {
         ui->connStatusBadge->setText(QStringLiteral("JTAG Ready — Click Connect"));
-        ui->connStatusBadge->setStyleSheet(QStringLiteral(
-            "background: #183049; color: #FFFFFF; border: 1px solid #007ACC; border-left: 3px solid #3794FF; "
-            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 500;"));
+        ui->connStatusBadge->setStyleSheet(blueBadgeStyle);
+    }
+}
+
+void MainWindow::updateTargetDisplayAndMenus()
+{
+    const FlashTargetMedia uiMedia = activeUiTargetMedia();
+    if (ui->checklist && !m_flashing) {
+        ui->checklist->setTargetMedia(uiMedia);
+    }
+
+    const bool isEmmc = (uiMedia == FlashTargetMedia::Emmc);
+    if (ui->actionVerifyOnly) {
+        ui->actionVerifyOnly->setText(isEmmc ? QStringLiteral("Verify eMMC Only (CRC32)")
+                                             : QStringLiteral("Verify QSPI Flash Only (CRC32)"));
+    }
+    if (ui->actionEraseOnly) {
+        ui->actionEraseOnly->setText(isEmmc ? QStringLiteral("Erase eMMC User Area...")
+                                            : QStringLiteral("Erase QSPI Flash..."));
+    }
+
+    if (m_bootModeDetected) {
+        const QString modeText = FlashController::describeBootModePor(m_detectedBootPor);
+        if (m_detectedBootMode == DetectedBootMode::Emmc) {
+            ui->targetStripLabel->setText(QStringLiteral(
+                "Hardware Boot Mode: %1   |   Target: K26 SOM Onboard eMMC (SD0 1.8V 8-bit, FAT32 /BOOT.BIN @ LBA 3144)   |   Auto-Verify: CRC32")
+                                              .arg(modeText));
+            ui->targetStripLabel->setStyleSheet(QStringLiteral(
+                "background: transparent; color: #9CDCFE; font-size: 11px; font-weight: 500; padding-top: 2px;"));
+        } else if (m_detectedBootMode == DetectedBootMode::Qspi) {
+            ui->targetStripLabel->setText(QStringLiteral(
+                "Hardware Boot Mode: %1   |   Target: K26 SOM / KV260 QSPI Flash (Offset: 0x00200000)   |   Auto-Verify: CRC32   |   Auto BP Unlock")
+                                              .arg(modeText));
+            ui->targetStripLabel->setStyleSheet(QStringLiteral(
+                "background: transparent; color: #9CDCFE; font-size: 11px; font-weight: 500; padding-top: 2px;"));
+        } else {
+            ui->targetStripLabel->setText(QStringLiteral(
+                "Hardware Boot Mode: %1 (Unsupported for QSPI / eMMC Flashing)")
+                                              .arg(modeText));
+            ui->targetStripLabel->setStyleSheet(QStringLiteral(
+                "background: transparent; color: #F48771; font-size: 11px; font-weight: 500; padding-top: 2px;"));
+        }
+        if (m_statusLeftLbl) {
+            m_statusLeftLbl->setText(QStringLiteral("  K26 SOM Flasher  |  Detected Boot Mode: %1").arg(modeText));
+        }
+    } else if (m_boardPowerOff) {
+        ui->targetStripLabel->setText(QStringLiteral(
+            "Hardware Boot Mode: Unknown (K26 Board Power OFF — Turn ON 12V Power & Click Connect)"));
+        ui->targetStripLabel->setStyleSheet(QStringLiteral(
+            "background: transparent; color: #E2C08D; font-size: 11px; font-weight: 500; padding-top: 2px;"));
+        if (m_statusLeftLbl) {
+            m_statusLeftLbl->setText(QStringLiteral("  K26 SOM Flasher  |  Board Power OFF"));
+        }
+    } else {
+        ui->targetStripLabel->setText(QStringLiteral(
+            "Target: Auto-Detect on Connect (QSPI32 Offset 0x00200000 / Onboard eMMC SD0 FAT32)   |   Auto-Verify: CRC32"));
+        ui->targetStripLabel->setStyleSheet(QStringLiteral(
+            "background: transparent; color: #A6A6A6; font-size: 11px; padding-top: 2px;"));
+        if (m_statusLeftLbl) {
+            m_statusLeftLbl->setText(QStringLiteral("  K26 SOM Flasher  |  Auto-Detect QSPI / eMMC"));
+        }
     }
 }
 
@@ -826,7 +1187,7 @@ void MainWindow::onOpenAdvancedSettings()
 void MainWindow::onOpenUserGuide()
 {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("K26 SOM QSPI Flasher — Quick Start Guide"));
+    dlg.setWindowTitle(QStringLiteral("K26 SOM Flasher — Quick Start Guide"));
     dlg.resize(720, 560);
     dlg.setStyleSheet(styleSheet());
     auto *lay = new QVBoxLayout(&dlg);
@@ -837,12 +1198,14 @@ void MainWindow::onOpenUserGuide()
         viewer->setMarkdown(QString::fromUtf8(f.readAll()));
     } else {
         viewer->setMarkdown(QStringLiteral(
-            "# K26 SOM QSPI Flasher — Quick Start\n\n"
-            "1. Connect USB cable from PC to K26 carrier board / KV260 kit and power on (USB hot-plug auto-refreshes ports).\n"
+            "# K26 SOM Flasher — Quick Start\n\n"
+            "1. Connect USB cable and power ON the K26 carrier board / KV260 kit (12V power must be ON).\n"
             "2. Click the **Port (COM / JTAG)** dropdown (auto-refreshes when opened), choose the board COM port, and click **Connect**.\n"
+            "   - The app automatically probes the board and displays the detected **Boot Mode** (`QSPI32 (0x2)` or `eMMC (0x6)`).\n"
+            "   - If board power is OFF, the status shows **Board Power OFF** — turn ON 12V power and click **Connect** again.\n"
             "3. First time only: if warned that the JTAG IC driver is missing, click **Install JTAG Driver** for 1-click Interface 0 setup.\n"
-            "4. Select the `.flash` firmware package (check **Modified** date & **MD5**), then click **Start Flash** (flashes to QSPI offset `0x200000`).\n"
-            "5. Optional diagnostics in **Tools**: **Test JTAG**, **Verify Flash Only**, **Erase QSPI Flash...**, and **Open Flash Logs Folder...**.\n"));
+            "4. Select the matching `.flash` firmware package (check **Target [QSPI/eMMC]**, **Modified** date & **MD5**), then click **Start Flash**.\n"
+            "5. Optional diagnostics in **Tools**: **Test JTAG**, **Verify Only (CRC32)**, **Erase...**, and **Open Flash Logs Folder...**.\n"));
     }
 
     lay->addWidget(viewer);
@@ -855,15 +1218,15 @@ void MainWindow::onOpenUserGuide()
 void MainWindow::onAbout()
 {
     QMessageBox::about(
-        this, QStringLiteral("About K26 SOM QSPI Flasher"),
-        QStringLiteral("<b>K26 SOM QSPI Flasher v1.0.0</b><br/><br/>"
-                       "Standalone QSPI Flash programming utility for AMD Kria K26 SOM.<br/><br/>"
-                       "<b>K26 SOM Onboard QSPI Flash Specifications:</b><br/>"
-                       "&bull; <b>Memory Device:</b> 512 Mb (64 MB) Quad-SPI NOR Flash (MT25QU512 / MT25QL512)<br/>"
-                       "&bull; <b>Bus Mode:</b> Single Quad-SPI (x4, 1.8V MIO)<br/>"
-                       "&bull; <b>Addressing:</b> 32-bit (4-Byte) Addressing<br/>"
-                       "&bull; <b>Sector / Page Size:</b> 64 KB Sector / 256-Byte Page<br/>"
-                       "&bull; <b>Target Boot Offset:</b> <code>0x00200000</code> (K26 / KV260 QSPI Image Region)"));
+        this, QStringLiteral("About K26 SOM Flasher"),
+        QStringLiteral("<b>K26 SOM Flasher v1.0.0</b><br/><br/>"
+                       "Standalone QSPI NOR &amp; Onboard eMMC programming utility for AMD Kria K26 SOM "
+                       "with automatic hardware Boot Mode detection.<br/><br/>"
+                       "<b>Supported K26 SOM Onboard Boot Memories:</b><br/>"
+                       "&bull; <b>QSPI NOR Flash (Mode 0x1 / 0x2):</b> 512 Mb (64 MB) Quad-SPI NOR "
+                       "(MT25QU512 / MT25QL512, x4 1.8V MIO, 4-Byte Addressing, 64 KB Sector, Offset <code>0x00200000</code>)<br/>"
+                       "&bull; <b>Onboard eMMC (Mode 0x6 — K26C/K26I SOM):</b> 16 GB JEDEC eMMC 5.1 "
+                       "(SD0 1.8V 8-bit MIO 13&ndash;22, User Data Area MBR + FAT32 Partition 1 <code>/BOOT.BIN</code>)"));
 }
 
 void MainWindow::onBrowseFlashPackage()
@@ -885,7 +1248,8 @@ void MainWindow::onBrowseFlashPackage()
 void MainWindow::updatePackageDisplay()
 {
     if (m_flashPkg.valid) {
-        QString labelText = QStringLiteral("Valid .flash Package");
+        const QString targetTag = flashTargetMediaLabel(m_flashPkg.targetMedia);
+        QString labelText = QStringLiteral("Valid .flash Package [%1]").arg(targetTag);
         if (!m_flashPkg.manifestVersion.isEmpty()) {
             labelText += QStringLiteral(" (v%1)").arg(m_flashPkg.manifestVersion.toHtmlEscaped());
         }
@@ -913,7 +1277,7 @@ void MainWindow::updatePackageDisplay()
 
 void MainWindow::updateActionButtons()
 {
-    const bool busy = m_flashing || m_testingJtag;
+    const bool busy = m_flashing || m_testingJtag || m_probingConnect;
     const bool cfgOk = (m_config.ftdi.preset != FtdiPreset::CustomCfg) ||
                        QFileInfo::exists(m_config.ftdi.customCfgPath);
     const bool pkgReady = m_flashPkg.isReadyToFlash();
@@ -941,14 +1305,30 @@ void MainWindow::updateActionButtons()
 
 void MainWindow::onStartFlash()
 {
-    launchQspiOperation(FlashOperationMode::FullFlash);
+    if (!m_flashPkg.isReadyToFlash() || !QFileInfo::exists(m_flashPkg.packagePath)) {
+        if (!m_suppressPopupsForTest) {
+            QMessageBox::warning(this, QStringLiteral("Invalid Firmware Package"),
+                                 QStringLiteral("Please select a valid K26 .flash package before starting."));
+        }
+        return;
+    }
+    if (!checkBootModeMatchesPackageBeforeStart(FlashOperationMode::FullFlash)) {
+        return;
+    }
+    launchFlashOperation(FlashOperationMode::FullFlash);
 }
 
-void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLengthBytes)
+void MainWindow::launchFlashOperation(FlashOperationMode mode, uint32_t eraseLengthBytes, uint32_t eraseLengthSectors)
 {
     if (!m_flashPkg.isReadyToFlash() || !QFileInfo::exists(m_flashPkg.packagePath)) {
-        QMessageBox::warning(this, QStringLiteral("Invalid Firmware Package"),
-                             QStringLiteral("Please select a valid K26 .flash package before starting."));
+        if (!m_suppressPopupsForTest) {
+            QMessageBox::warning(this, QStringLiteral("Invalid Firmware Package"),
+                                 QStringLiteral("Please select a valid K26 .flash package before starting."));
+        }
+        return;
+    }
+
+    if (!checkBootModeMatchesPackageBeforeStart(mode)) {
         return;
     }
 
@@ -969,26 +1349,36 @@ void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLeng
             }
         }
     }
-    if (!m_connected && m_lastJtagProbe.state == JtagDriverState::ReadyWinUsb) {
-        m_connected = true;
-        updateConnectionBadge();
-    }
+
+    const FlashTargetMedia targetMedia = m_flashPkg.targetMedia;
+    const bool isEmmc = (targetMedia == FlashTargetMedia::Emmc);
 
     saveSettings();
     m_flashing = true;
     m_activeOpMode = mode;
+    ui->checklist->setTargetMedia(targetMedia);
     ui->checklist->resetAll();
     ui->progressBar->setValue(0);
     ui->phaseLabel->setText(QStringLiteral("Starting..."));
     ui->metricsLabel->clear();
 
     QString opBanner;
-    if (mode == FlashOperationMode::VerifyOnly) {
-        opBanner = QStringLiteral("VERIFYING QSPI FLASH (OFFSET 0x200000, READ-ONLY) — Do not unplug USB or power off board");
-    } else if (mode == FlashOperationMode::EraseOnly) {
-        opBanner = QStringLiteral("ERASING QSPI FLASH (OFFSET 0x200000) — Do not unplug USB or power off board");
+    if (isEmmc) {
+        if (mode == FlashOperationMode::VerifyOnly) {
+            opBanner = QStringLiteral("VERIFYING K26 eMMC (FAT32 + /BOOT.BIN @ LBA 3144, READ-ONLY) — Do not unplug USB or power off board");
+        } else if (mode == FlashOperationMode::EraseOnly) {
+            opBanner = QStringLiteral("ERASING K26 eMMC USER AREA (SD0) — Do not unplug USB or power off board");
+        } else {
+            opBanner = QStringLiteral("FLASHING K26 eMMC IN PROGRESS (FAT32 /BOOT.BIN @ LBA 3144) — Do not unplug USB or power off board");
+        }
     } else {
-        opBanner = QStringLiteral("FLASHING IN PROGRESS (OFFSET 0x200000) — Do not unplug USB or power off board");
+        if (mode == FlashOperationMode::VerifyOnly) {
+            opBanner = QStringLiteral("VERIFYING QSPI FLASH (OFFSET 0x200000, READ-ONLY) — Do not unplug USB or power off board");
+        } else if (mode == FlashOperationMode::EraseOnly) {
+            opBanner = QStringLiteral("ERASING QSPI FLASH (OFFSET 0x200000) — Do not unplug USB or power off board");
+        } else {
+            opBanner = QStringLiteral("FLASHING IN PROGRESS (OFFSET 0x200000) — Do not unplug USB or power off board");
+        }
     }
     ui->resultBanner->setText(opBanner);
     ui->resultBanner->setStyleSheet(vsCodeBlueBannerStyle());
@@ -997,9 +1387,12 @@ void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLeng
 
     FlashJobConfig job;
     job.mode = mode;
+    job.packageTarget = targetMedia;
     job.ftdi = m_config.ftdi;
-    job.flashOffset = FlashController::kDefaultFlashOffset; /* 0x00200000 */
+    job.flashOffset = FlashController::kDefaultFlashOffset; /* 0x00200000 for QSPI */
     job.eraseLengthBytes = eraseLengthBytes;
+    job.eraseLengthSectors = eraseLengthSectors;
+    job.enforceBootModeMatch = true;
     job.flashPackagePath = m_flashPkg.packagePath;
     job.displayFirmwareName = m_flashPkg.packageFileName;
     job.bootBinCrc32 = m_flashPkg.bootBin.crc32;
@@ -1009,11 +1402,13 @@ void MainWindow::launchQspiOperation(FlashOperationMode mode, uint32_t eraseLeng
         job.useExternalTclEndpoint = true;
         job.externalTclPort = m_testTclPort;
         job.flasherElfOverride = m_testFlasherElfOverride;
+        job.emmcFlasherElfOverride = m_testEmmcFlasherElfOverride;
         job.pollIntervalMs = m_testPollIntervalMs;
     }
 
-    appendLog(QStringLiteral("Starting K26 QSPI job (Offset 0x200000) | Package=%1 (%2, MD5=%3)")
-                  .arg(m_flashPkg.packageFileName,
+    appendLog(QStringLiteral("Starting K26 %1 job | Package=%2 (%3, MD5=%4)")
+                  .arg(flashTargetMediaLabel(targetMedia),
+                       m_flashPkg.packageFileName,
                        formatHumanBytes(m_flashPkg.packageSizeBytes),
                        m_flashPkg.md5Hex),
               false);
@@ -1092,9 +1487,7 @@ void MainWindow::onFlashFinished(bool success, const QString &summary)
             bannerText += QStringLiteral("\n") + hint;
         }
         ui->resultBanner->setText(bannerText);
-        ui->resultBanner->setStyleSheet(QStringLiteral(
-            "background: #3A1D1D; color: #FFFFFF; border: 1px solid #BE1100; border-left: 3px solid #F14C4C; "
-            "border-radius: 3px; font-family: 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600;"));
+        ui->resultBanner->setStyleSheet(vsCodeErrorBannerStyle());
         appendLog(QStringLiteral("FAILED: %1").arg(summary), true);
     }
 }

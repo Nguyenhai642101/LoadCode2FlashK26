@@ -15,6 +15,8 @@ find_package(Qt6 QUIET COMPONENTS Test)
 add_library(k26flasher_core STATIC
     src/core/FirmwareValidator.h
     src/core/FirmwareValidator.cpp
+    src/core/Fat32BootImageBuilder.h
+    src/core/Fat32BootImageBuilder.cpp
     src/core/FtdiProfile.h
     src/core/FtdiProfile.cpp
     src/core/DriverHelper.h

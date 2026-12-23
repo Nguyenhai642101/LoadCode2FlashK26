@@ -62,6 +62,19 @@ StepChecklistWidget::StepChecklistWidget(QWidget *parent)
     resetAll();
 }
 
+void StepChecklistWidget::setTargetMedia(FlashTargetMedia target)
+{
+    for (int i = 0; i < kFlashStepCount; ++i) {
+        auto &row = m_rows[static_cast<size_t>(i)];
+        if (row.titleLabel) {
+            row.titleLabel->setText(
+                QStringLiteral("%1. %2")
+                    .arg(i + 1)
+                    .arg(FlashController::stepTitle(static_cast<FlashStep>(i), target)));
+        }
+    }
+}
+
 void StepChecklistWidget::resetAll()
 {
     for (int i = 0; i < kFlashStepCount; ++i) {

@@ -1,18 +1,22 @@
-# K26 SOM QSPI Flasher
+# K26 SOM Unified Flasher (QSPI / eMMC Auto-Detect)
 
-Standalone Windows 10/11 (x64) desktop programmer (**C++17 + Qt 6 Widgets**, VS Code Dark+ UI) for flashing firmware packages (`.flash`) into the onboard **512 Mb (64 MB) QSPI NOR Flash** (`MT25QU512` / `MT25QL512`) of an **AMD/Xilinx Kria K26 SOM / KV260** at offset **`0x00200000`** — **with zero Vivado/Vitis installation required** and total size well under **100 MB** (`~17 MB` installer / `~40 MB` installed).
+Standalone Windows 10/11 (x64) desktop programmer (**C++17 + Qt 6 Widgets**, Qt Designer `.ui` + VS Code Dark+ `theme.qss`) for flashing firmware packages (`.flash`) into **AMD/Xilinx Kria K26 SOM / KV260** — automatically detecting hardware Boot Mode (**512 Mb QSPI NOR Flash** at offset `0x00200000` or **16 GB Onboard eMMC SD0** FAT32 `/BOOT.BIN` at `LBA 3144`) — **with zero Vivado/Vitis installation required** and total size strictly under **100 MB** (`~17 MB` installer / `~40 MB` installed).
 
-> **Security Note:** This repository contains R&D packaging scripts (`scripts/pack_flash.ps1`, `scripts/unpack_flash.ps1`) and `.flash` format tests. **Keep the GitHub repository Private.** R&D scripts are automatically excluded from the factory installer (`dist/K26Flasher-Setup-1.0.0.exe`).
+> **Security Note:** This repository contains R&D packaging scripts (`scripts/pack_flash.ps1`, `scripts/pack_flash_emmc.bat`, `scripts/unpack_flash.ps1`) and `.flash` format tests. **Keep the GitHub repository Private.** R&D scripts and `plans/` are automatically excluded from the factory installer (`dist/K26Flasher-Setup-1.0.0.exe`).
 
 ---
 
 ## Key Features
 
-### Flashing Engine & Hardware Reliability
-- **Zero Vivado/Vitis Dependency:** Bundles minimal OpenOCD 0.12 + custom `~10.7 KB` bare-metal AArch64 ZynqMP GQSPI flasher (`target_flasher/bin/k26_qspi_flasher.elf`) embedded directly inside `K26Flasher.exe`.
-- **Works on Blank & KV260 SOMs (No `pmufw.elf`):** Overrides `CRL_APB.BOOT_MODE_USER` (`0xFF5E0200 = 0x0100`) + soft reset to enter JTAG mode, runs `fsbl.elf` (Cortex-A53 AArch64) to initialize clocks/DDR4/GQSPI, flashes at offset **`0x00200000`** (preserving KV260 Image Selector `0x000000..0x1FFFFF`), verifies full CRC32 readback, and restores QSPI32 boot (`0x2100`).
-- **Automatic QSPI Block Protection Unlock:** Reads Status Register (`RDSR 0x05`) on probe & before erase; if `(sr & 0x7C) != 0`, automatically sends `WREN (0x06)` + `WRSR (0x01, 0x00)` and verifies unlock before erasing/writing.
-- **Automatic JTAG Noise Recovery:** Verifies CRC32 of every RAM staging chunk (`512 KB` DDR4 or `64 KB` OCM fallback) before writing flash; automatically retries up to **2 times** if `K26_ERR_RAM_CRC_MISMATCH` occurs.
+### Unified QSPI + eMMC Flashing Engine & Hardware Reliability
+- **Zero Vivado/Vitis Dependency:** Bundles minimal OpenOCD 0.12 + two custom bare-metal AArch64 flashers compiled with `-mstrict-align` (`target_flasher/bin/k26_qspi_flasher.elf` ~10.8 KB and `target_flasher/bin/k26_emmc_flasher.elf` ~11.8 KB) embedded directly inside `K26Flasher.exe`.
+- **Auto-Detect Hardware Boot Mode on `Connect`:** Probes real XCK26 silicon (`IDCODE` with Xilinx MID `0x049`, DAP AXI examine, `CSU_IDCODE 0xFFCA0040`, and `CRL_APB.BOOT_MODE_POR 0xFF5E0204`) to detect `QSPI32 (0x2)` / `QSPI24 (0x1)` vs `eMMC (0x6)`. Clicking **Disconnect** or unplugging USB clears cached Boot Mode so reconnecting always re-detects fresh from hardware.
+- **Board Power OFF Guard (`K26_BOARD_POWER_OFF`):** Catches USB-bus-powered FT4232H boards when 12V carrier power is OFF — refuses to lock `Connected`, never shows a bogus `0x0` Boot Mode, warns clearly (`USB JTAG OK — Board Power OFF`), and re-verifies silicon power at Step 1 on `Start Flash`.
+- **Target Mismatch Blocking on `Start Flash`:** `.flash` packages carry `"target": "qspi"` or `"emmc"` in `manifest.json` (legacy packages default to `qspi`). Selecting a file or connecting never triggers spurious alerts; clicking **Start Flash** (or Verify/Erase) when connected & detected with a mismatched target blocks immediately with a clear error banner and zero flash/eMMC writes.
+- **Works on Blank & Production SOMs (No `pmufw.elf`):**
+  - **QSPI Path:** Overrides `BOOT_MODE_USER = 0x0100`, runs `fsbl.elf`, unlocks QSPI Block Protection (`RDSR & 0x7C`), flashes at offset **`0x00200000`** (preserving KV260 Image Selector `0x000000..0x1FFFFF`), verifies full CRC32 readback, and restores QSPI32 (`0x2100`).
+  - **eMMC Path (Production K26C/K26I SOM):** Runs SD0-enabled `fsbl.elf`, initializes Arasan SDHCI 3.0 (`0xFF160000`, 1.8V 8-bit 25 MHz SDR), auto-clears `EXT_CSD[179]` to `0x00` (User Data Area), builds a deterministic Microsoft/UG1085-compliant **MBR (`LBA 0`) + 260 MB FAT32 Partition 1 (`66,424` clusters, `LBA 2048..3143`) + contiguous `/BOOT.BIN` (`LBA 3144`)** via pure C++17 `Fat32BootImageBuilder`, verifies IEEE CRC32 on MBR + FAT32 + `/BOOT.BIN`, and restores eMMC18 (`0x6100`).
+- **Automatic JTAG Noise Recovery:** Verifies CRC32 of every RAM staging chunk (`512 KB` DDR4 or `64 KB` OCM fallback) before writing QSPI or eMMC; automatically retries up to **2 times** if `RAM_CRC_MISMATCH` occurs.
 - **Windows Sleep Prevention:** Uses RAII `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` while flashing and restores normal power state on finish, abort, or exit.
 
 ### Protected `.flash` Firmware Package Workflow
@@ -91,17 +95,23 @@ powershell -ExecutionPolicy Bypass -File scripts\package_installer.ps1
 See the detailed Vietnamese step-by-step guide in [`docs/DEV_QT6_AND_PACKAGING_GUIDE.md`](docs/DEV_QT6_AND_PACKAGING_GUIDE.md) for Qt 6 Creator project setup and `.flash` packaging/verification.
 
 ```powershell
-# Pack a folder containing BOOT.bin + fsbl.elf into an encrypted .flash package:
+# Pack a QSPI .flash package (KV260 / custom QSPI):
 powershell -ExecutionPolicy Bypass -File scripts\pack_flash.ps1 `
-    -InputDir .\my_release_folder `
-    -OutputFile .\K26_v1.0.flash `
-    -Version "1.0.0"
+    -InputDir .\my_qspi_release `
+    -OutputFile .\K26_QSPI_v1.0.flash `
+    -Version "1.0.0" -Target qspi
 
-# Or simply drag-and-drop the firmware folder onto scripts\pack_flash.bat
+# Pack an eMMC .flash package (Production K26C/K26I SOM, SD0):
+powershell -ExecutionPolicy Bypass -File scripts\pack_flash.ps1 `
+    -InputDir .\my_emmc_release `
+    -OutputFile .\K26_eMMC_v2.0.flash `
+    -Version "2.0.0" -Target emmc
+
+# Or drag-and-drop onto scripts\pack_flash.bat (QSPI) or scripts\pack_flash_emmc.bat (eMMC)
 
 # Unpack a .flash package back to BOOT.bin + fsbl.elf + manifest.json (requires password):
 powershell -ExecutionPolicy Bypass -File scripts\unpack_flash.ps1 `
-    -InputFile .\K26_v1.0.flash `
+    -InputFile .\K26_eMMC_v2.0.flash `
     -OutputDir .\unpacked
 ```
 

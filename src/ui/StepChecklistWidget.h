@@ -13,6 +13,7 @@ class StepChecklistWidget : public QWidget {
 public:
     explicit StepChecklistWidget(QWidget *parent = nullptr);
 
+    void setTargetMedia(FlashTargetMedia target);
     void resetAll();
     void updateStep(int stepIndex, StepStatus status, const QString &detail);
 

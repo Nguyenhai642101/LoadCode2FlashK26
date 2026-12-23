@@ -10,6 +10,21 @@
 
 class QTemporaryDir;
 
+enum class FlashTargetMedia {
+    Qspi = 0,
+    Emmc = 1
+};
+
+inline QString flashTargetMediaKey(FlashTargetMedia target)
+{
+    return (target == FlashTargetMedia::Emmc) ? QStringLiteral("emmc") : QStringLiteral("qspi");
+}
+
+inline QString flashTargetMediaLabel(FlashTargetMedia target)
+{
+    return (target == FlashTargetMedia::Emmc) ? QStringLiteral("eMMC") : QStringLiteral("QSPI");
+}
+
 struct FlashPackageInfo {
     bool valid = false;
     bool invalidFormatOrKey = false;
@@ -20,6 +35,7 @@ struct FlashPackageInfo {
     QString md5Hex;
     QString manifestVersion;
     QString manifestBuildDate;
+    FlashTargetMedia targetMedia = FlashTargetMedia::Qspi;
     BootBinValidation bootBin;
     FsblValidation fsbl;
     QString errorMessage;
@@ -51,6 +67,7 @@ public:
     QString fsblElfPath() const { return m_fsblElfPath; }
     QString manifestVersion() const { return m_manifestVersion; }
     QString manifestBuildDate() const { return m_manifestBuildDate; }
+    FlashTargetMedia targetMedia() const { return m_targetMedia; }
 
 private:
     std::unique_ptr<QTemporaryDir> m_tempDir;
@@ -59,6 +76,7 @@ private:
     QString m_fsblElfPath;
     QString m_manifestVersion;
     QString m_manifestBuildDate;
+    FlashTargetMedia m_targetMedia = FlashTargetMedia::Qspi;
     bool m_open = false;
 };
 
@@ -72,8 +90,9 @@ public:
     static constexpr int kTagSize = 16;
     static constexpr int kAadSize = 48;
     static constexpr int kHeaderSize = 64;
-    static constexpr qint64 kMaxPackageBytes = 80LL * 1024LL * 1024LL;
+    static constexpr qint64 kMaxPackageBytes = 256LL * 1024LL * 1024LL;
 
+    static FlashTargetMedia parseTargetMedia(const QString &value);
     static QByteArray defaultTeamPassword();
     static void secureZero(QByteArray &buffer);
     static QString computeFileMd5(const QString &filePath, QString *outError = nullptr);
@@ -99,5 +118,6 @@ public:
                                         const QString &outFlashPath,
                                         const QByteArray &passwordOverride = QByteArray(),
                                         const QString &version = QString(),
-                                        QString *outError = nullptr);
+                                        QString *outError = nullptr,
+                                        FlashTargetMedia target = FlashTargetMedia::Qspi);
 };
